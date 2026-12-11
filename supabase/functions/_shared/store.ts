@@ -39,8 +39,10 @@ export interface WriteStore {
 /** What the MCP function (user token, RLS) needs. */
 export interface ReadStore {
   listContacts(): Promise<ContactSummaryRow[]>;
+  /** Newest first. Pages past PostgREST's 1000-row cap on its own. */
   listMessages(opts: {
     contactId?: string;
+    direction?: "in" | "out";
     since?: string;
     before?: string;
     limit: number;
@@ -118,16 +120,28 @@ export function supabaseReadStore(client: SupabaseClient): ReadStore {
           .order("last_message_at", { ascending: false, nullsFirst: false }),
       ) as ContactSummaryRow[];
     },
-    async listMessages({ contactId, since, before, limit }) {
-      let q = client
-        .from("messages")
-        .select("id, contact_id, device_msg_id, direction, body_enc, key_version, sent_at")
-        .order("sent_at", { ascending: false })
-        .limit(limit);
-      if (contactId) q = q.eq("contact_id", contactId);
-      if (since) q = q.gte("sent_at", since);
-      if (before) q = q.lt("sent_at", before);
-      return check(await q) as (MessageRow & { id: number })[];
+    async listMessages({ contactId, direction, since, before, limit }) {
+      // Supabase caps a single response at 1000 rows by default, so page.
+      const PAGE = 1000;
+      const out: (MessageRow & { id: number })[] = [];
+      while (out.length < limit) {
+        const from = out.length;
+        const to = Math.min(limit, from + PAGE) - 1;
+        let q = client
+          .from("messages")
+          .select("id, contact_id, device_msg_id, direction, body_enc, key_version, sent_at")
+          .order("sent_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, to);
+        if (contactId) q = q.eq("contact_id", contactId);
+        if (direction) q = q.eq("direction", direction);
+        if (since) q = q.gte("sent_at", since);
+        if (before) q = q.lt("sent_at", before);
+        const page = check(await q) as (MessageRow & { id: number })[];
+        out.push(...page);
+        if (page.length < to - from + 1) break;
+      }
+      return out;
     },
     async lastHeartbeat() {
       const rows = check(

@@ -22,4 +22,12 @@ Guardrails, enforced on the server, not in the prompt:
    conversation Claude was reading. This is the guardrail that actually matters.
 7. A one-line notification on the phone for each auto-sent text, so you see it as it happens.
 
+## Drafts that sound like Wyatt
+v1 already syncs Wyatt's own **sent** texts (Android's "sent" box, `direction = 'out'`), so there's history to learn from.
+No fine-tuning: before drafting, Claude calls `get_my_writing_style(contact)`. It returns a profile of his sent texts
+(length, lowercase starts, punctuation, emoji, slang, bursts) plus ~30 real recent examples, scoped to that person when
+there's enough history (style with Mom is different from style with friends) and falling back to overall style when not.
+The `send_text` tool description will tell Claude to call it first. Only his own outgoing texts feed this, never what
+other people wrote.
+
 Delivery to the phone needs FCM (Firebase push), which is the bulk of the v2 work.

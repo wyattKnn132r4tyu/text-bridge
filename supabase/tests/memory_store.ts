@@ -64,11 +64,12 @@ export class MemoryDb {
             };
           }),
         ),
-      listMessages: ({ contactId, since, before, limit }) =>
+      listMessages: ({ contactId, direction, since, before, limit }) =>
         Promise.resolve(
           this.messages
             .filter((m) => m.owner_id === caller)
             .filter((m) => !contactId || m.contact_id === contactId)
+            .filter((m) => !direction || m.direction === direction)
             .filter((m) => !since || m.sent_at >= since)
             .filter((m) => !before || m.sent_at < before)
             .sort((a, b) => b.sent_at.localeCompare(a.sent_at))

@@ -29,6 +29,7 @@ export default {
             store: supabaseReadStore(supabase),
             keyring: ring,
             defaultRegion: Deno.env.get("TB_DEFAULT_REGION") ?? "US",
+            timeZone: Deno.env.get("TB_TIMEZONE") ?? "America/New_York",
           }),
         { onerror: (error: unknown) => console.error("MCP request failed", error) },
       );

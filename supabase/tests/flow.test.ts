@@ -204,10 +204,48 @@ Deno.test("mcp: no tool can write", async () => {
   const tools = JSON.parse(jsonText).result.tools as { name: string; annotations?: { readOnlyHint?: boolean } }[];
   assertEquals(tools.map((t) => t.name).sort(), [
     "bridge_status",
+    "conversation_stats",
     "get_conversation",
+    "get_my_writing_style",
     "list_contacts",
     "recent_messages",
     "search_messages",
   ]);
   assert(tools.every((t) => t.annotations?.readOnlyHint === true));
+});
+
+Deno.test("mcp: stats and writing style use only the right messages", async () => {
+  const { db, keyring, call } = await setup();
+  await call("POST", "contacts", { phone: "+15551234567", name: "Mom" });
+  await call("POST", "contacts", { phone: "+15557654321", name: "Sam" });
+  const now = Date.now();
+  const m = (id: number, addr: string, body: string, dir: string, minsAgo: number) => ({
+    id: `sms:${id}`,
+    address: addr,
+    body,
+    direction: dir,
+    timestamp: now - minsAgo * 60_000,
+  });
+  await call("POST", "messages", {
+    messages: [
+      m(1, "+15551234567", "are you coming sunday?", "in", 60),
+      m(2, "+15551234567", "yes I will be there at 6.", "out", 55),
+      m(3, "+15557654321", "yo", "in", 30),
+      m(4, "+15557654321", "lol omw 🔥", "out", 29),
+      m(5, "+15557654321", "bet", "out", 28),
+    ],
+  });
+  const server = () => buildServer({ store: db.readStore(OWNER), keyring });
+
+  const everyone = JSON.parse((await mcpCall(server, "conversation_stats")).content[0].text);
+  assertEquals(everyone.total_texts, 5);
+  assertEquals(everyone.people.map((p: { contact: string }) => p.contact), ["Sam", "Mom"]);
+  assertEquals(everyone.people[1].your_typical_reply, "5 min");
+
+  const style = JSON.parse((await mcpCall(server, "get_my_writing_style", { contact: "sam" })).content[0].text);
+  // Only Wyatt's own sent texts to Sam, never what Sam wrote.
+  assertEquals(style.examples.map((e: { text: string }) => e.text).sort(), ["bet", "lol omw 🔥"]);
+  assertEquals(style.profile.texts_analyzed, 2);
+  // Thin history with Sam -> overall profile included too.
+  assertEquals(style.overall_profile.texts_analyzed, 3);
 });
