@@ -1,7 +1,7 @@
 {
   "tasks": {
     "test": "deno test --allow-env --allow-net tests/",
-    "check": "deno check functions/ingest/index.ts functions/mcp/index.ts"
+    "check": "deno check functions/ingest/index.ts functions/mcp/index.ts functions/calls/index.ts"
   },
   "fmt": { "lineWidth": 130 }
 }

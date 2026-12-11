@@ -10,3 +10,8 @@ verify_jwt = false
 # The function checks the OAuth token itself (withSupabase({ auth: 'user' })),
 # and the unauthenticated discovery request has to get through the gateway.
 verify_jwt = false
+
+[functions.calls]
+# The PC authenticates with its own token (TB_PC_TOKEN_SHA256), checked inside
+# the function; /play uses short-lived signed links. No Supabase JWT involved.
+verify_jwt = false
