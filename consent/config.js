@@ -2,6 +2,6 @@
 // only lets the browser talk to Supabase Auth, and all text data is locked down
 // by RLS plus encryption.
 window.TB_CONFIG = {
-  supabaseUrl: "https://riejvpqiqnxwbswwyudl.supabase.co",
-  publishableKey: "sb_publishable_REPLACE_ME",
+  supabaseUrl: "https://dzqcvomjtwpwhkcxvbyl.supabase.co",
+  publishableKey: "sb_publishable_6qH2S5oW4yrI-rCBRqg0cw_uFjuPsSw",
 };

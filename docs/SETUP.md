@@ -11,9 +11,9 @@ About an hour, start to finish. Do the steps in order. Anything in `<angle brack
 
 ## 1. Wake up the Supabase project
 
-Project `riejvpqiqnxwbswwyudl` is paused. Restore it from the Supabase dashboard. On the free plan it pauses
+Text bridge has its own project, `dzqcvomjtwpwhkcxvbyl` (separate from your other app). On the free plan it pauses
 again after about a week with no traffic; the phone app checks in daily to prevent that, but if the phone is off
-for a week it'll pause and texts queue on the phone until you restore it. Upgrading to Pro removes that risk.
+for a week it'll pause and texts queue on the phone until you restore it from the dashboard. Upgrading to Pro removes that risk.
 
 ## 2. Supabase dashboard settings
 
@@ -41,7 +41,7 @@ This is the "Allow Claude to read your texts?" page you see once when connecting
 From the repo folder:
 
 ```bash
-supabase link --project-ref riejvpqiqnxwbswwyudl
+supabase link --project-ref dzqcvomjtwpwhkcxvbyl
 supabase db push                       # creates the tables
 ./scripts/gen-secrets.sh               # prints a command + your phone's device token
 # run the "supabase secrets set ..." command it printed, with your UID from step 2.2
@@ -66,7 +66,7 @@ is unreadable. That's on purpose.
 3. Open it on the phone. Android will warn about installing from unknown sources and Play Protect may say
    "unrecognized app". That's expected for a sideloaded app: install anyway.
 4. In the app:
-   - Server: `https://riejvpqiqnxwbswwyudl.supabase.co/functions/v1/ingest`
+   - Server: `https://dzqcvomjtwpwhkcxvbyl.supabase.co/functions/v1/ingest`
    - Device token: the long hex string from `gen-secrets.sh`. Save.
    - Allow reading texts.
    - Add the people you want synced. Adding someone also uploads your existing texts with them.
@@ -75,7 +75,7 @@ is unreadable. That's on purpose.
 ## 6. Connect Claude
 
 Claude → Settings → Connectors → Add custom connector → URL
-`https://riejvpqiqnxwbswwyudl.supabase.co/functions/v1/mcp`. It opens your consent page: enter your email, tap the
+`https://dzqcvomjtwpwhkcxvbyl.supabase.co/functions/v1/mcp`. It opens your consent page: enter your email, tap the
 link in the email, then Allow. Then ask Claude something like "check bridge_status" or "what did Mom text me today?"
 
 ## Stopping sync for someone
