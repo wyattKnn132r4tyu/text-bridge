@@ -55,7 +55,7 @@ export function buildServer(
   }
 
   /** Accepts a contact id, a phone number in any common format, or a (partial) name. */
-  async function resolveContact(query: string): Promise<Contact> {
+  async function resolveContact(query: string, { exactOnly = false } = {}): Promise<Contact> {
     const all = await contacts();
     const q = query.trim().toLowerCase();
     const asNumber = normalizeAddress(query, defaultRegion);
@@ -65,6 +65,12 @@ export function buildServer(
       (asNumber !== null && c.phone === asNumber)
     );
     if (exact) return exact;
+    if (exactOnly) {
+      // Sending: a near miss ("Dan" -> "Danielle") texts the wrong person, so no guessing.
+      throw new Error(
+        `No synced contact is exactly "${query}". Use the contact_id or full name from list_contacts.`,
+      );
+    }
     const partial = all.filter((c) => (c.name ?? "").toLowerCase().includes(q));
     if (partial.length === 1) return partial[0];
     if (partial.length > 1) {
@@ -320,7 +326,7 @@ export function buildServer(
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
       async ({ contact, text }) => {
-        const c = await resolveContact(contact);
+        const c = await resolveContact(contact, { exactOnly: true });
         const body = text.trim();
         if (!body) throw new Error("text is empty");
         const id = crypto.randomUUID();

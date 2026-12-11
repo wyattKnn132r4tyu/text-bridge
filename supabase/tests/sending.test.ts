@@ -130,6 +130,15 @@ Deno.test("send: only people on the sync list, ever", async () => {
   assertStringIncludes(err, "No synced contact");
 });
 
+Deno.test("send: no partial-name guessing, so a near miss can't text the wrong person", async () => {
+  const { claude } = await setup();
+  let err = "";
+  await claude("send_text", { contact: "mo", text: "hi" }).catch((e) => (err = e.message));
+  assertStringIncludes(err, "exactly");
+  // Reading still accepts partial names.
+  assertEquals((await claude("get_conversation", { contact: "mo" })).contact.name, "Mom");
+});
+
 Deno.test("auto-send: every guardrail falls back to a tap", async () => {
   const { db, phone, claude } = await setup();
   const reason = async (contact: string, text: string) => {
