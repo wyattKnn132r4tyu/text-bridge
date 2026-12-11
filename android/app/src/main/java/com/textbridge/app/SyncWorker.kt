@@ -1,0 +1,140 @@
+package com.textbridge.app
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.telephony.TelephonyManager
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.TimeUnit
+
+/**
+ * One sync pass:
+ *   1. push allow-list changes (removals first, so "stop syncing" is never delayed by an add)
+ *   2. upload any new texts from allowed people, oldest first, advancing the watermark per batch
+ *   3. ping the server if it's been ~a day, so the free Supabase project never pauses
+ * Network trouble -> Result.retry(), and WorkManager backs off and tries again.
+ */
+class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val prefs = Prefs(applicationContext)
+        if (!prefs.configured) {
+            prefs.lastStatus = "Not set up: enter the server URL and device token."
+            return@withContext Result.success()
+        }
+        if (applicationContext.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.lastStatus = "SMS permission not granted."
+            return@withContext Result.success()
+        }
+        val api = Api(prefs.serverUrl, prefs.deviceToken)
+        try {
+            val uploaded = runSync(applicationContext, prefs, api)
+            prefs.lastStatus = "OK at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())}" +
+                if (uploaded > 0) " · $uploaded new" else ""
+            Result.success()
+        } catch (e: Api.AuthError) {
+            prefs.lastStatus = "Server rejected the device token. Check it in settings."
+            Result.failure()
+        } catch (e: IOException) {
+            prefs.lastStatus = "Offline or server asleep, will retry: ${e.message}"
+            Result.retry()
+        }
+    }
+
+    companion object {
+        private const val PERIODIC = "textbridge-periodic"
+        private const val NOW = "textbridge-now"
+        private const val PING_EVERY_MS = 20L * 60 * 60 * 1000
+
+        private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+
+        /** Every 30 min. Catches sent texts (there's no broadcast for those) and does the daily ping. */
+        fun schedulePeriodic(context: Context) {
+            val req = PeriodicWorkRequestBuilder<SyncWorker>(30, TimeUnit.MINUTES)
+                .setConstraints(network)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+                .build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+
+        /** Soon after a text arrives. REPLACE + short delay = a burst of texts becomes one upload. */
+        fun syncSoon(context: Context, delaySeconds: Long = 5) {
+            val req = OneTimeWorkRequestBuilder<SyncWorker>()
+                .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+                .setConstraints(network)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, req)
+        }
+
+        fun countryIso(context: Context): String {
+            val tm = context.getSystemService(TelephonyManager::class.java)
+            return (tm?.simCountryIso?.takeIf { it.isNotBlank() } ?: tm?.networkCountryIso?.takeIf { it.isNotBlank() } ?: "us")
+        }
+
+        /** Returns how many texts were newly stored on the server. */
+        @Synchronized
+        fun runSync(context: Context, prefs: Prefs, api: Api): Int {
+            for (phone in prefs.pendingRemovals) {
+                api.removeContact(phone)
+                prefs.pendingRemovals = prefs.pendingRemovals - phone
+            }
+            var added = false
+            for (phone in prefs.pendingAdds) {
+                api.addContact(phone, prefs.allowed[phone])
+                prefs.pendingAdds = prefs.pendingAdds - phone
+                added = true
+            }
+            // New person on the list -> rescan from the start to pick up their history.
+            if (added) prefs.resetWatermark()
+
+            val iso = countryIso(context)
+            val allowed = prefs.allowed.keys
+            val scanner = SmsScanner(context.contentResolver)
+            var stored = 0
+            var rounds = 0
+            while (rounds++ < 50) {
+                val batch = scanner.next(prefs.watermark)
+                if (batch.rows.isEmpty()) break
+                val out = Selection.pick(batch.rows, allowed) { Numbers.normalize(it, iso) }
+                if (out.isNotEmpty()) {
+                    val res = api.upload(out, scanner.countAfter(prefs.watermark))
+                    stored += res.optInt("stored", 0)
+                }
+                // Only after the server said OK (an exception skips this).
+                prefs.advanceWatermark(batch.safeWatermark)
+                if (!batch.hasMore) break
+            }
+
+            if (System.currentTimeMillis() - prefs.lastPingAt > PING_EVERY_MS) {
+                api.ping(scanner.countAfter(prefs.watermark))
+                prefs.lastPingAt = System.currentTimeMillis()
+            }
+            return stored
+        }
+    }
+}
+
+/** Pure filtering step, split out so it can be unit-tested without a phone. */
+object Selection {
+    fun pick(rows: List<SmsScanner.Row>, allowed: Set<String>, normalize: (String) -> String): List<Api.SmsOut> =
+        rows.mapNotNull { r ->
+            val dir = SmsScanner.direction(r.type) ?: return@mapNotNull null
+            if (normalize(r.address) !in allowed) return@mapNotNull null
+            Api.SmsOut(id = "sms:${r.id}", address = r.address, body = r.body, timestamp = r.date, direction = dir)
+        }
+}

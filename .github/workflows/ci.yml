@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: supabase
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Type-check Edge Functions
+        run: deno task check
+      - name: Unit + flow + auth tests
+        run: deno task test
+      - name: Migration + RLS + cascade-delete tests on Postgres 16
+        env:
+          PGPASSWORD: postgres
+        run: |
+          P="psql -h localhost -U postgres -v ON_ERROR_STOP=1 -q"
+          $P -c "create database tb"
+          $P -d tb -f tests/db/stub_supabase.sql
+          $P -d tb -f migrations/20261211000000_init.sql
+          $P -d tb -f tests/db/test_schema.sql
+
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Use the stable signing key, if one is set up
+        # Without this every build is signed with a throwaway key, and Android
+        # won't install it over the previous one. See docs/SETUP.md.
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        if: env.KEYSTORE_B64 != ''
+        run: mkdir -p ~/.android && echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+      - name: Unit tests and build APK
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: text-bridge-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

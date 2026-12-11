@@ -1,3 +1,42 @@
 # Text bridge
 
-See the v1 pull request.
+Lets Claude read the texts on your Android phone, for the people you pick. Read-only in v1.
+
+```
+Android app ──HTTPS, plaintext──▶ ingest Edge Function ──encrypted──▶ Postgres
+ (sideloaded)                     normalize + HMAC + AES-GCM          (RLS, no plaintext)
+                                                                          │
+Claude ◀──MCP over OAuth── mcp Edge Function ◀──user token, RLS──────────┘
+                           decrypts, read-only tools
+```
+
+- **`supabase/`**: migration, the `ingest` and `mcp` Edge Functions, tests.
+- **`android/`**: the phone app. Built by CI; download the APK from the Actions tab.
+- **`consent/`**: the static "Allow Claude?" page used during the one-time Claude login.
+- **`docs/SETUP.md`**: step-by-step setup. Start here.
+
+## Design in one screen
+
+- **The phone does no crypto.** It sends plaintext over TLS to `ingest`, which normalizes numbers to E.164,
+  hashes them with HMAC-SHA256 + a secret pepper (a plain hash of a phone number is trivially brute-forced), and
+  encrypts bodies, numbers and names with AES-256-GCM. The AAD binds each ciphertext to its row.
+- **Keys are versioned.** `TB_AES_KEY_n` / `TB_PEPPER_n` function secrets, `key_version` / `hash_version` columns.
+- **Allow list is enforced twice:** the phone only uploads allowed people, and the server drops anyone not on the list.
+- **Sync off = hard delete.** Deleting a contact row cascades to their messages in the same statement.
+- **The phone's SMS database is the upload queue.** A watermark only advances after the server confirms, so texts
+  survive being offline or a paused project. WorkManager retries with backoff; a 30-minute job catches sent texts
+  and pings daily to keep the free project awake.
+- **MCP auth** uses `@supabase/server` (`withOAuthProtectedResource` + `withSupabase({ auth: 'user' })`). One token,
+  no custom scopes (Supabase doesn't support them yet), and every tool is read-only. Only `TB_OWNER_USER_ID` gets in.
+
+## Tools Claude gets
+
+`list_contacts`, `get_conversation`, `recent_messages`, `search_messages`, `bridge_status`.
+
+## Tests
+
+```bash
+cd supabase && deno task test     # crypto, number matching, ingest, MCP tools, OAuth gate
+# Postgres migration / RLS / cascade tests: see .github/workflows/ci.yml
+cd android && ./gradlew testDebugUnitTest assembleDebug
+```

@@ -1,0 +1,139 @@
+// Thin data-access layer. The handlers only talk to these interfaces, which lets
+// tests run against an in-memory store with no Supabase at all.
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2.120.0";
+
+export interface ContactRow {
+  id: string;
+  phone_hash: string;
+  hash_version: number;
+  phone_enc: string;
+  name_enc: string | null;
+  key_version: number;
+}
+
+export interface ContactSummaryRow extends ContactRow {
+  message_count: number;
+  last_message_at: string | null;
+}
+
+export interface MessageRow {
+  contact_id: string;
+  device_msg_id: string;
+  direction: "in" | "out";
+  body_enc: string;
+  key_version: number;
+  sent_at: string;
+}
+
+/** What the ingest function (service role) needs. */
+export interface WriteStore {
+  findContactsByHash(ownerId: string, hashes: string[]): Promise<ContactRow[]>;
+  upsertContact(ownerId: string, row: Omit<ContactRow, "id">): Promise<string>;
+  /** Deletes the contacts and, via ON DELETE CASCADE, all their messages in one statement. */
+  deleteContactsByHash(ownerId: string, hashes: string[]): Promise<number>;
+  /** Inserts, skipping rows whose (owner, device_msg_id) already exists. Returns rows actually inserted. */
+  insertMessages(ownerId: string, rows: MessageRow[]): Promise<number>;
+  heartbeat(ownerId: string, info: { app_version?: string; pending?: number }): Promise<void>;
+}
+
+/** What the MCP function (user token, RLS) needs. */
+export interface ReadStore {
+  listContacts(): Promise<ContactSummaryRow[]>;
+  listMessages(opts: {
+    contactId?: string;
+    since?: string;
+    before?: string;
+    limit: number;
+  }): Promise<(MessageRow & { id: number })[]>;
+  lastHeartbeat(): Promise<{ last_seen: string; app_version: string | null; pending: number | null } | null>;
+}
+
+function check<T>(res: { data: T; error: { message: string } | null }): T {
+  if (res.error) throw new Error(res.error.message);
+  return res.data;
+}
+
+export function supabaseWriteStore(admin: SupabaseClient): WriteStore {
+  return {
+    async findContactsByHash(ownerId, hashes) {
+      if (hashes.length === 0) return [];
+      return check(
+        await admin
+          .from("contacts")
+          .select("id, phone_hash, hash_version, phone_enc, name_enc, key_version")
+          .eq("owner_id", ownerId)
+          .in("phone_hash", hashes),
+      ) as ContactRow[];
+    },
+    async upsertContact(ownerId, row) {
+      const data = check(
+        await admin
+          .from("contacts")
+          .upsert({ ...row, owner_id: ownerId, updated_at: new Date().toISOString() }, { onConflict: "owner_id,phone_hash" })
+          .select("id")
+          .single(),
+      ) as { id: string };
+      return data.id;
+    },
+    async deleteContactsByHash(ownerId, hashes) {
+      if (hashes.length === 0) return 0;
+      const data = check(
+        await admin.from("contacts").delete().eq("owner_id", ownerId).in("phone_hash", hashes).select("id"),
+      ) as { id: string }[];
+      return data.length;
+    },
+    async insertMessages(ownerId, rows) {
+      if (rows.length === 0) return 0;
+      const data = check(
+        await admin
+          .from("messages")
+          .upsert(rows.map((r) => ({ ...r, owner_id: ownerId })), {
+            onConflict: "owner_id,device_msg_id",
+            ignoreDuplicates: true,
+          })
+          .select("id"),
+      ) as { id: number }[];
+      return data.length;
+    },
+    async heartbeat(ownerId, info) {
+      check(
+        await admin.from("heartbeats").upsert({
+          owner_id: ownerId,
+          last_seen: new Date().toISOString(),
+          app_version: info.app_version ?? null,
+          pending: info.pending ?? null,
+        }),
+      );
+    },
+  };
+}
+
+export function supabaseReadStore(client: SupabaseClient): ReadStore {
+  return {
+    async listContacts() {
+      return check(
+        await client
+          .from("contact_summary")
+          .select("id, phone_hash, phone_enc, name_enc, key_version, message_count, last_message_at")
+          .order("last_message_at", { ascending: false, nullsFirst: false }),
+      ) as ContactSummaryRow[];
+    },
+    async listMessages({ contactId, since, before, limit }) {
+      let q = client
+        .from("messages")
+        .select("id, contact_id, device_msg_id, direction, body_enc, key_version, sent_at")
+        .order("sent_at", { ascending: false })
+        .limit(limit);
+      if (contactId) q = q.eq("contact_id", contactId);
+      if (since) q = q.gte("sent_at", since);
+      if (before) q = q.lt("sent_at", before);
+      return check(await q) as (MessageRow & { id: number })[];
+    },
+    async lastHeartbeat() {
+      const rows = check(
+        await client.from("heartbeats").select("last_seen, app_version, pending").limit(1),
+      ) as { last_seen: string; app_version: string | null; pending: number | null }[];
+      return rows[0] ?? null;
+    },
+  };
+}
