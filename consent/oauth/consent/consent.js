@@ -5,7 +5,11 @@ const status = (msg, isErr = false) => { $("status").textContent = msg; $("statu
 
 const { supabaseUrl, publishableKey } = window.TB_CONFIG ?? {};
 const supabase = createClient(supabaseUrl, publishableKey, {
-  auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true },
+  // Implicit, not PKCE: the email link is often opened in a different browser than
+  // the one that asked for it (Claude app vs Gmail's browser, laptop vs phone). PKCE
+  // keeps half the secret in the first browser, so the link silently fails anywhere
+  // else. With implicit the link carries the session itself and works wherever it opens.
+  auth: { flowType: "implicit", detectSessionInUrl: true, persistSession: true },
 });
 
 const params = new URLSearchParams(location.search);
@@ -15,6 +19,8 @@ async function main() {
   if (!authorizationId) return status("This page is opened by Claude during sign-in. There's nothing to do here on its own.");
 
   const { data: { session } } = await supabase.auth.getSession();
+  // Drop the login tokens from the address bar once they've been read.
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   if (!session) {
     status("");
     $("login").hidden = false;
