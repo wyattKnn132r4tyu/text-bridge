@@ -50,13 +50,18 @@ class OutboxWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
 
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-        private fun enqueue(context: Context, name: String, vararg data: Pair<String, Any?>) {
+        private fun enqueue(
+            context: Context,
+            name: String,
+            vararg data: Pair<String, Any?>,
+            policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE,
+        ) {
             val req = OneTimeWorkRequestBuilder<OutboxWorker>()
                 .setInputData(workDataOf(*data))
                 .setConstraints(network)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, req)
+            WorkManager.getInstance(context).enqueueUniqueWork(name, policy, req)
         }
 
         /** Push arrived, or the app was opened. */
@@ -65,7 +70,15 @@ class OutboxWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         fun decide(context: Context, id: String, approve: Boolean) =
             enqueue(context, "outbox-decide-$id", KEY_ACTION to if (approve) APPROVE else DENY, KEY_ID to id)
 
+        /**
+         * KEEP, not REPLACE: a multi-part text reports once per part, and the server only takes
+         * the first report. With REPLACE a "sent" for the last part cancelled the queued
+         * "failed" for an earlier part, so a half-sent text was logged as sent.
+         */
         fun report(context: Context, id: String, ok: Boolean, error: String?) =
-            enqueue(context, "outbox-report-$id", KEY_ACTION to REPORT, KEY_ID to id, KEY_OK to ok, KEY_ERROR to error)
+            enqueue(
+                context, "outbox-report-$id", KEY_ACTION to REPORT, KEY_ID to id, KEY_OK to ok, KEY_ERROR to error,
+                policy = ExistingWorkPolicy.KEEP,
+            )
     }
 }
