@@ -78,6 +78,7 @@ class MainActivity : Activity() {
             val key = Numbers.normalize(raw, SyncWorker.countryIso(this))
             prefs.allowed = prefs.allowed + (key to name.text.toString().trim())
             prefs.pendingAdds = prefs.pendingAdds + key
+            prefs.lastProblem = ""
             number.setText("")
             name.setText("")
             SyncWorker.syncSoon(this, 0)
@@ -100,7 +101,8 @@ class MainActivity : Activity() {
         val perm = if (hasSms()) "" else "⚠ SMS permission not granted\n"
         val setup = if (prefs.configured) "" else "⚠ Server not set up\n"
         val queued = prefs.pendingAdds.size + prefs.pendingRemovals.size
-        status.text = perm + setup + prefs.lastStatus + if (queued > 0) "\n$queued list change(s) waiting to reach the server" else ""
+        val problem = prefs.lastProblem.let { if (it.isBlank()) "" else "⚠ $it\n" }
+        status.text = perm + setup + problem + prefs.lastStatus + if (queued > 0) "\n$queued list change(s) waiting to reach the server" else ""
 
         list.removeAllViews()
         val allowed = prefs.allowed

@@ -63,6 +63,11 @@ class Prefs(context: Context) {
         get() = p.getLong("last_ping_at", 0L)
         set(v) = p.edit().putLong("last_ping_at", v).apply()
 
+    /** A one-off problem worth showing until the next successful sync (e.g. a number the server refused). */
+    var lastProblem: String
+        get() = p.getString("last_problem", "") ?: ""
+        set(v) = p.edit().putString("last_problem", v).apply()
+
     var lastStatus: String
         get() = p.getString("last_status", "Not synced yet") ?: ""
         set(v) = p.edit().putString("last_status", v).apply()
