@@ -21,7 +21,12 @@ export default {
       if (!owner || userClaims?.id !== owner) {
         return Response.json({ error: "forbidden" }, { status: 403 });
       }
-      keyring ??= loadKeyring((n) => Deno.env.get(n));
+      // Cache the keyring, but not a failure: otherwise one bad secret read would
+      // break this isolate until it's recycled, even after the secret is fixed.
+      keyring ??= loadKeyring((n) => Deno.env.get(n)).catch((e) => {
+        keyring = null;
+        throw e;
+      });
       const ring = await keyring;
       const handler = createMcpHandler(
         () =>

@@ -52,6 +52,11 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         } catch (e: IOException) {
             prefs.lastStatus = "Offline or server asleep, will retry: ${e.message}"
             Result.retry()
+        } catch (e: Exception) {
+            // Permission pulled mid-run (SecurityException), a garbled server reply (JSONException)...
+            // Don't crash the worker; say what happened and try again later.
+            prefs.lastStatus = "Sync hit a problem, will retry: ${e.javaClass.simpleName}: ${e.message}"
+            Result.retry()
         }
     }
 
@@ -86,31 +91,56 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             return (tm?.simCountryIso?.takeIf { it.isNotBlank() } ?: tm?.networkCountryIso?.takeIf { it.isNotBlank() } ?: "us")
         }
 
+        /**
+         * Runs [call]; true if the server said the number itself is bad (400). Not other 4xx:
+         * a 404 means a wrong server URL, and dropping every pending change over that would be wrong.
+         */
+        private fun permanentlyRefused(call: () -> Unit): Boolean =
+            try {
+                call()
+                false
+            } catch (e: Api.ServerError) {
+                if (e.code == 400) true else throw e
+            }
+
         /** Returns how many texts were newly stored on the server. */
         @Synchronized
         fun runSync(context: Context, prefs: Prefs, api: Api): Int {
             for (phone in prefs.pendingRemovals) {
-                api.removeContact(phone)
+                if (permanentlyRefused { api.removeContact(phone) }) {
+                    prefs.lastProblem = "The server couldn't understand $phone, so there was nothing to stop syncing."
+                }
                 prefs.pendingRemovals = prefs.pendingRemovals - phone
             }
             var added = false
             for (phone in prefs.pendingAdds) {
-                api.addContact(phone, prefs.allowed[phone])
+                if (permanentlyRefused { api.addContact(phone, prefs.allowed[phone]) }) {
+                    // A number the server can't parse would otherwise be retried forever and block
+                    // every sync behind it. Take it off the list and say so.
+                    prefs.allowed = prefs.allowed - phone
+                    prefs.lastProblem = "Couldn't add $phone: the server didn't accept that number. Check it and add it again."
+                } else {
+                    added = true
+                }
                 prefs.pendingAdds = prefs.pendingAdds - phone
-                added = true
             }
             // New person on the list -> rescan from the start to pick up their history.
             if (added) prefs.resetWatermark()
 
+            // Texts were deleted from the top of the SMS database (Android then reuses those row
+            // ids) or the database was restored/reset: rows below our watermark may be new.
+            // Rescan from the start; the server ignores texts it already has.
+            val scanner = SmsScanner(context.contentResolver)
+            if (scanner.maxId() < prefs.watermark) prefs.resetWatermark()
+
             val iso = countryIso(context)
             val allowed = prefs.allowed.keys
-            val scanner = SmsScanner(context.contentResolver)
             var stored = 0
             var rounds = 0
             while (rounds++ < 50) {
                 val batch = scanner.next(prefs.watermark)
                 if (batch.rows.isEmpty()) break
-                val out = Selection.pick(batch.rows, allowed) { Numbers.normalize(it, iso) }
+                val out = Selection.pick(batch.rows, allowed, Selection.NEW_IDS_FROM) { Numbers.normalize(it, iso) }
                 if (out.isNotEmpty()) {
                     val res = api.upload(out, scanner.countAfter(prefs.watermark))
                     stored += res.optInt("stored", 0)
@@ -131,10 +161,31 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
 /** Pure filtering step, split out so it can be unit-tested without a phone. */
 object Selection {
-    fun pick(rows: List<SmsScanner.Row>, allowed: Set<String>, normalize: (String) -> String): List<Api.SmsOut> =
+    /**
+     * Server-side dedup key. Android's SMS table reuses row ids (delete the newest texts and
+     * the next one gets the same _id), so the id alone can make a new text look like a
+     * duplicate of an old one and get dropped. Row id + timestamp fixes that.
+     *
+     * But thousands of texts are already on the server as "sms:<id>", and a rescan (adding a
+     * person, a reinstall) would re-upload every one of them under a new id. So texts dated
+     * before [NEW_IDS_FROM] keep the old id; only newer ones get the new one. A fixed date, not
+     * "when this version was installed", so a reinstall can't move it and duplicate texts.
+     * (Texts after it that an older app version already uploaded would duplicate once on a
+     * rescan, so install this version before then.)
+     */
+    const val NEW_IDS_FROM = 1797292800000L // 2026-12-15T00:00:00Z
+    fun deviceId(r: SmsScanner.Row, newIdsFrom: Long): String =
+        if (r.date < newIdsFrom) "sms:${r.id}" else "sms:${r.id}:${r.date}"
+
+    fun pick(
+        rows: List<SmsScanner.Row>,
+        allowed: Set<String>,
+        newIdsFrom: Long,
+        normalize: (String) -> String,
+    ): List<Api.SmsOut> =
         rows.mapNotNull { r ->
             val dir = SmsScanner.direction(r.type) ?: return@mapNotNull null
             if (normalize(r.address) !in allowed) return@mapNotNull null
-            Api.SmsOut(id = "sms:${r.id}", address = r.address, body = r.body, timestamp = r.date, direction = dir)
+            Api.SmsOut(id = deviceId(r, newIdsFrom), address = r.address, body = r.body, timestamp = r.date, direction = dir)
         }
 }
