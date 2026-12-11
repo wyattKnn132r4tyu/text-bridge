@@ -38,8 +38,9 @@ jobs:
           P="psql -h localhost -U postgres -v ON_ERROR_STOP=1 -q"
           $P -c "create database tb"
           $P -d tb -f tests/db/stub_supabase.sql
-          $P -d tb -f migrations/20261211000000_init.sql
+          for f in migrations/*.sql; do $P -d tb -f "$f"; done
           $P -d tb -f tests/db/test_schema.sql
+          $P -d tb -f tests/db/test_calls.sql
 
   android:
     runs-on: ubuntu-latest

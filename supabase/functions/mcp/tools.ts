@@ -1,7 +1,8 @@
 // Read-only MCP tools. No tool here can write, send, or delete anything.
 import { McpServer } from "npm:@modelcontextprotocol/server@2.5.0";
 import { z } from "npm:zod@4.2.1";
-import { aad, decrypt, type Keyring } from "../_shared/crypto.ts";
+import { aad, callAad, decrypt, type Keyring, makePlayToken } from "../_shared/crypto.ts";
+import type { CallReadStore, CallRow } from "../_shared/calls_store.ts";
 import { normalizeAddress } from "../_shared/phone.ts";
 import { contactStats, type Msg, styleProfile } from "./analysis.ts";
 import type { ContactSummaryRow, MessageRow, ReadStore } from "../_shared/store.ts";
@@ -12,7 +13,15 @@ export interface ToolDeps {
   defaultRegion?: string;
   /** IANA zone for "busiest hours", e.g. America/New_York. */
   timeZone?: string;
+  /** Calls answered by call-twin. Left out = no call tools. */
+  calls?: CallReadStore;
+  /** e.g. https://<ref>.supabase.co/functions/v1/calls/play */
+  playBaseUrl?: string;
+  /** The logged-in owner. Call fields are encrypted bound to it. Required for the call tools. */
+  ownerId?: string;
 }
+
+const PLAY_LINK_TTL_S = 30 * 60;
 
 interface Contact {
   contact_id: string;
@@ -32,7 +41,7 @@ function textResult(payload: unknown) {
 }
 
 export function buildServer(
-  { store, keyring, defaultRegion = "US", timeZone = "America/New_York" }: ToolDeps,
+  { store, keyring, defaultRegion = "US", timeZone = "America/New_York", calls, playBaseUrl, ownerId }: ToolDeps,
 ): McpServer {
   async function contacts(): Promise<Contact[]> {
     const rows = await store.listContacts();
@@ -291,6 +300,85 @@ export function buildServer(
       });
     },
   );
+
+  if (calls && ownerId) {
+    const owner = ownerId;
+    async function describeCall(c: CallRow, people: Map<string, Contact>) {
+      const who = c.contact_id ? people.get(c.contact_id) : undefined;
+      const phone = c.caller_enc && c.caller_hash
+        ? await decrypt(keyring, c.caller_enc, c.key_version, callAad.caller(c.caller_hash))
+        : null;
+      return {
+        call_id: c.id,
+        caller: who?.name ?? phone ?? "unknown number",
+        caller_phone: who?.phone ?? phone,
+        on_allow_list: !!who,
+        handled_by: c.handled_by === "ai" ? "AI answered as you" : "voicemail",
+        started_at: c.started_at,
+        duration_seconds: c.duration_s,
+        urgent: c.urgent,
+        has_recording: !!c.recording_path,
+        summary: c.summary_enc
+          ? await decrypt(keyring, c.summary_enc, c.key_version, callAad.summary(owner, c.call_sid))
+          : null,
+      };
+    }
+
+    server.registerTool(
+      "list_calls",
+      {
+        description: "Phone calls the AI answered in your voice (or sent to voicemail), newest first, with a short summary " +
+          "of each. Optionally just one person. " + UNTRUSTED_NOTE,
+        inputSchema: z.object({
+          contact: z.string().optional().describe("Name, number, or contact_id. Leave out for everyone."),
+          days: z.number().int().min(1).max(3650).default(30),
+          limit: z.number().int().min(1).max(100).default(20),
+        }),
+        annotations: { readOnlyHint: true },
+      },
+      async ({ contact, days, limit }) => {
+        const all = await contacts();
+        const c = contact ? await resolveContact(contact) : undefined;
+        const since = new Date(Date.now() - days * 86400_000).toISOString();
+        const rows = await calls.listCalls({ contactId: c?.contact_id, since, limit });
+        const people = new Map(all.map((p) => [p.contact_id, p]));
+        return textResult({ days, note: UNTRUSTED_NOTE, calls: await Promise.all(rows.map((r) => describeCall(r, people))) });
+      },
+    );
+
+    server.registerTool(
+      "get_call",
+      {
+        description: "Full transcript of one call from list_calls, its summary, and a private link (valid 30 minutes) to " +
+          "play the recording of both sides. " + UNTRUSTED_NOTE,
+        inputSchema: z.object({ call_id: z.string().uuid() }),
+        annotations: { readOnlyHint: true },
+      },
+      async ({ call_id }) => {
+        const row = await calls.getCall(call_id);
+        if (!row) throw new Error("No call with that id. Use list_calls to find one.");
+        const all = await contacts();
+        const base = await describeCall(row, new Map(all.map((p) => [p.contact_id, p])));
+        const transcript = row.transcript_enc
+          ? JSON.parse(await decrypt(keyring, row.transcript_enc, row.key_version, callAad.transcript(owner, row.call_sid)))
+          : [];
+        const link = row.recording_path && playBaseUrl
+          ? `${playBaseUrl}?t=${encodeURIComponent(await makePlayToken(keyring, row.id, PLAY_LINK_TTL_S))}`
+          : null;
+        return textResult({
+          ...base,
+          note: UNTRUSTED_NOTE,
+          transcript: (transcript as { who: string; text: string; t?: number }[]).map((t) => ({
+            speaker: t.who === "me" ? "AI (as you)" : "caller",
+            at_seconds: t.t,
+            text: t.text,
+          })),
+          recording_link: link,
+          recording_link_expires_in_minutes: link ? PLAY_LINK_TTL_S / 60 : null,
+        });
+      },
+    );
+  }
 
   return server;
 }

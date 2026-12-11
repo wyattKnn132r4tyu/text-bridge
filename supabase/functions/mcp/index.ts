@@ -3,6 +3,7 @@ import { withOAuthProtectedResource, withSupabase } from "npm:@supabase/server@1
 import { createMcpHandler } from "npm:@modelcontextprotocol/server@2.5.0";
 import { type Keyring, loadKeyring } from "../_shared/crypto.ts";
 import { supabaseReadStore } from "../_shared/store.ts";
+import { supabaseCallReadStore } from "../_shared/calls_store.ts";
 import { buildServer } from "./tools.ts";
 
 let keyring: Promise<Keyring> | null = null;
@@ -35,6 +36,9 @@ export default {
             keyring: ring,
             defaultRegion: Deno.env.get("TB_DEFAULT_REGION") ?? "US",
             timeZone: Deno.env.get("TB_TIMEZONE") ?? "America/New_York",
+            calls: supabaseCallReadStore(supabase),
+            playBaseUrl: `${Deno.env.get("SUPABASE_URL")}/functions/v1/calls/play`,
+            ownerId: owner,
           }),
         { onerror: (error: unknown) => console.error("MCP request failed", error) },
       );

@@ -133,3 +133,65 @@ export const aad = {
   contactName: (phoneHash: string) => `tb:contact-name:${phoneHash}`,
   messageBody: (contactId: string, deviceMsgId: string) => `tb:msg:${contactId}:${deviceMsgId}`,
 };
+
+// ---- Calls (call-twin) ----------------------------------------------------
+
+/** AES-256-GCM over raw bytes (call recordings). Output: iv || ciphertext||tag. */
+export async function encryptBytes(ring: Keyring, data: Uint8Array, aad: string): Promise<{ data: Uint8Array; version: number }> {
+  const version = ring.current;
+  const key = ring.aes.get(version)!;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(aad) }, key, data as Uint8Array<ArrayBuffer>),
+  );
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv);
+  out.set(ct, iv.length);
+  return { data: out, version };
+}
+
+export async function decryptBytes(ring: Keyring, data: Uint8Array, version: number, aad: string): Promise<Uint8Array> {
+  const key = ring.aes.get(version);
+  if (!key) throw new Error(`no AES key for version ${version}`);
+  if (data.length < 12 + 16) throw new Error("ciphertext too short");
+  const pt = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: data.subarray(0, 12) as Uint8Array<ArrayBuffer>, additionalData: enc.encode(aad) },
+    key,
+    data.subarray(12) as Uint8Array<ArrayBuffer>,
+  );
+  return new Uint8Array(pt);
+}
+
+export const callAad = {
+  caller: (callerHash: string) => `tb:call-caller:${callerHash}`,
+  summary: (ownerId: string, callSid: string) => `tb:call-summary:${ownerId}:${callSid}`,
+  transcript: (ownerId: string, callSid: string) => `tb:call-transcript:${ownerId}:${callSid}`,
+  recording: (ownerId: string, callSid: string) => `tb:call-rec:${ownerId}:${callSid}`,
+};
+
+/**
+ * Short-lived playback links. Stateless: the token is `callId.expiryUnix.version.mac`,
+ * where mac = HMAC(pepper_version, "tb:play:<callId>:<expiry>"). Nothing to store,
+ * nothing to clean up, and it dies on its own.
+ */
+export async function makePlayToken(ring: Keyring, callId: string, ttlSeconds: number, now = Date.now()): Promise<string> {
+  const exp = Math.floor(now / 1000) + ttlSeconds;
+  const mac = await hashWith(ring, ring.current, `tb:play:${callId}:${exp}`);
+  return `${callId}.${exp}.${ring.current}.${mac}`;
+}
+
+/** Returns the call id if the token is genuine and unexpired, else null. */
+export async function checkPlayToken(ring: Keyring, token: string, now = Date.now()): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 4) return null;
+  const [callId, expStr, verStr, mac] = parts;
+  const exp = Number(expStr);
+  const ver = Number(verStr);
+  if (!/^[0-9a-f-]{36}$/.test(callId) || !Number.isInteger(exp) || !Number.isInteger(ver) || !ring.pepper.has(ver)) return null;
+  if (exp < Math.floor(now / 1000)) return null;
+  const want = await hashWith(ring, ver, `tb:play:${callId}:${exp}`);
+  if (want.length !== mac.length) return null;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ mac.charCodeAt(i);
+  return diff === 0 ? callId : null;
+}

@@ -41,3 +41,5 @@ cd supabase && deno task test     # crypto, number matching, ingest, MCP tools, 
 # Postgres migration / RLS / cascade tests: see .github/workflows/ci.yml
 cd android && ./gradlew testDebugUnitTest assembleDebug
 ```
+
+Phone calls answered by [call-twin](https://github.com/wyattKnn132r4tyu/call-twin) are stored here too, encrypted the same way: see [docs/CALLS.md](docs/CALLS.md).
