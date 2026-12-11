@@ -238,6 +238,23 @@ Deno.test("pending sends expire after a day", async () => {
   assertEquals((await claude("check_sent_texts", { id })).sends[0].status, "expired");
 });
 
+Deno.test("approved sends the phone never picked up expire (auto after an hour, tapped after a day)", async () => {
+  const { db, phone, claude } = await setup();
+  await phone("POST", "settings", { auto_send_minutes: 480 });
+  await phone("POST", "contacts/auto", { phone: MOM, auto: true });
+  await claude("get_conversation", { contact: "mom" });
+  const auto = await claude("send_text", { contact: "mom", text: "on my way" });
+  assertEquals(auto.status, "approved_automatically");
+  const tapped = await claude("send_text", { contact: "sam", text: "hey" });
+  assertEquals((await phone("POST", "outbox/decide", { id: tapped.id, approve: true })).status, 200);
+
+  const real = db.now;
+  db.now = () => real() + 2 * 3600_000; // phone was off for two hours
+  assertEquals((await phone("POST", "outbox/claim", { id: auto.id })).status, 409);
+  assertEquals((await claude("check_sent_texts", { id: auto.id })).sends[0].status, "expired");
+  assertEquals((await phone("POST", "outbox/claim", { id: tapped.id })).status, 200); // still within a day
+});
+
 Deno.test("settings: no 'forever', and push registration", async () => {
   const { db, phone, claude, pusher } = await setup();
   assertEquals((await phone("POST", "settings", { auto_send_minutes: 100000 })).status, 400);
@@ -312,11 +329,22 @@ Deno.test("content check: codes, links, emails need a tap; normal replies don't"
       "go to evil.io now",
       "me@mail.com",
       "door is 2580",
+      // disguised
+      "\uff11\uff12\uff13\uff14\uff15\uff16", // fullwidth 123456
+      "1\u200b2\u200b3\u200b4", // zero-width spaces
+      "\u0661\u0662\u0663\u0664", // Arabic-Indic digits
+      "1,2,3,4",
+      "one two three four",
+      "evil.ru",
+      "go to evil . ru",
+      "bit dot ly slash abc",
+      "me (at) mail.com",
+      "ftp://x",
     ]
   ) {
     assert(looksSensitive(t), t);
   }
-  for (const t of ["yeah ill be there", "lol ok", "see you at 5:30", "running 10 min late", "no.", "ok...", "be there in 20"]) {
+  for (const t of ["yeah ill be there", "lol ok", "see you at 5:30", "running 10 min late", "no.", "ok...", "be there in 20", "no. you", "k. see u", "lol.ok", "at 7:45", "one or two"]) {
     assert(!looksSensitive(t), t);
   }
 });

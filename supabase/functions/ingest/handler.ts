@@ -228,7 +228,9 @@ export function createIngestHandler(deps: IngestDeps) {
   }
 
   async function claim(body: Record<string, unknown>) {
-    const row = await sends.claim(uuid(body.id));
+    const id = uuid(body.id);
+    await sends.expireStale(); // an approved send the phone sat on too long must not go out now
+    const row = await sends.claim(id);
     if (!row) return json(409, { ok: false, error: "not ready to send (already sent, stopped, or still needs a tap)" });
     const [d] = await describe([row], true);
     return json(200, { ok: true, id: d.id, phone: d.phone, text: d.text, auto: d.auto, name: d.name });

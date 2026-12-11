@@ -76,6 +76,13 @@ export interface SendSettings {
 
 /** Pending sends nobody tapped within this long expire. */
 export const PENDING_TTL_MS = 24 * 3600_000;
+/**
+ * Approved sends the phone hasn't picked up within this long expire too, so a phone that
+ * was off for a day doesn't fire an old reply into a conversation that has moved on.
+ * Auto-approved ones get much less slack than ones Wyatt tapped himself.
+ */
+export const APPROVED_AUTO_TTL_MS = 3600_000;
+export const APPROVED_TAPPED_TTL_MS = 24 * 3600_000;
 
 /**
  * Sending. Service role, so every method is scoped to the one owner explicitly.
@@ -93,7 +100,7 @@ export interface SendStore {
     requestedBy: string | null;
     flagged: boolean;
   }): Promise<{ status: OutboxStatus; auto: boolean; reason: string }>;
-  /** Marks pending sends older than PENDING_TTL_MS as expired. */
+  /** Marks stale pending sends (PENDING_TTL_MS) and stale unclaimed approved ones (APPROVED_*_TTL_MS) as expired. */
   expireStale(): Promise<void>;
   listOutbox(opts: { open?: boolean; ids?: string[]; limit: number }): Promise<OutboxRow[]>;
   contactsByIds(ids: string[]): Promise<ContactRow[]>;
@@ -236,11 +243,19 @@ export function supabaseSendStore(admin: SupabaseClient, ownerId: string): SendS
       return rows[0];
     },
     async expireStale() {
+      const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
       check(
         await admin.from("outbox").update({ status: "expired", decided_at: now() })
           .eq("owner_id", ownerId).eq("status", "pending")
-          .lt("created_at", new Date(Date.now() - PENDING_TTL_MS).toISOString()),
+          .lt("created_at", ago(PENDING_TTL_MS)),
       );
+      for (const [auto, ttl] of [[true, APPROVED_AUTO_TTL_MS], [false, APPROVED_TAPPED_TTL_MS]] as const) {
+        check(
+          await admin.from("outbox").update({ status: "expired", reason: "the phone didn't pick it up in time" })
+            .eq("owner_id", ownerId).eq("status", "approved").eq("auto", auto)
+            .lt("decided_at", ago(ttl)),
+        );
+      }
     },
     async listOutbox({ open, ids, limit }) {
       let q = admin.from("outbox").select(OUTBOX_COLS).eq("owner_id", ownerId)

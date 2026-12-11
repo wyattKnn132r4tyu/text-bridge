@@ -4,6 +4,8 @@ import {
   type ContactRow,
   type MessageRow,
   type OutboxRow,
+  APPROVED_AUTO_TTL_MS,
+  APPROVED_TAPPED_TTL_MS,
   PENDING_TTL_MS,
   type ReadStore,
   type SendSettings,
@@ -151,6 +153,11 @@ export class MemoryDb {
           if (o.status === "pending" && Date.parse(o.created_at) < this.now() - PENDING_TTL_MS) {
             o.status = "expired";
             o.decided_at = iso(this.now());
+          }
+          const ttl = o.auto ? APPROVED_AUTO_TTL_MS : APPROVED_TAPPED_TTL_MS;
+          if (o.status === "approved" && o.decided_at && Date.parse(o.decided_at) < this.now() - ttl) {
+            o.status = "expired";
+            o.reason = "the phone didn't pick it up in time";
           }
         }
         return Promise.resolve();
