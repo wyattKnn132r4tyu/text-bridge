@@ -28,4 +28,28 @@ class SelectionTest {
         assertEquals("+442079460958", Numbers.fallback("+44 20 7946 0958"))
         assertEquals("amazon", Numbers.fallback("Amazon"))
     }
+
+    @Test
+    fun textsClaudeSentAreTagged() {
+        val now = 1_700_000_000_000
+        val sent = listOf(ClaudeSent.Entry("+15551234567", "body 2", now))
+        val rows = listOf(
+            row(1, "+15551234567", SmsScanner.TYPE_INBOX), // "body 1", received: never tagged
+            row(2, "+15551234567", SmsScanner.TYPE_SENT), // "body 2", matches what Claude sent
+            row(3, "+15551234567", SmsScanner.TYPE_SENT), // "body 3", typed by the owner
+        )
+        val out = Selection.pick(rows, setOf("+15551234567"), Numbers::fallback) { key, body, date ->
+            ClaudeSent.matches(sent, key, body, date)
+        }
+        assertEquals(listOf(false, true, false), out.map { it.byClaude })
+    }
+
+    @Test
+    fun claudeSentMatchNeedsSamePersonSameTextWithinADay() {
+        val e = listOf(ClaudeSent.Entry("+15551234567", "ok", 0))
+        assertEquals(true, ClaudeSent.matches(e, "+15551234567", "ok", 60_000))
+        assertEquals(false, ClaudeSent.matches(e, "+15557654321", "ok", 60_000))
+        assertEquals(false, ClaudeSent.matches(e, "+15551234567", "ok!", 60_000))
+        assertEquals(false, ClaudeSent.matches(e, "+15551234567", "ok", ClaudeSent.WINDOW_MS + 1))
+    }
 }

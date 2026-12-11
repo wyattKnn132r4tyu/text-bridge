@@ -132,4 +132,5 @@ export const aad = {
   contactPhone: (phoneHash: string) => `tb:contact-phone:${phoneHash}`,
   contactName: (phoneHash: string) => `tb:contact-name:${phoneHash}`,
   messageBody: (contactId: string, deviceMsgId: string) => `tb:msg:${contactId}:${deviceMsgId}`,
+  outboxBody: (outboxId: string, contactId: string) => `tb:outbox:${outboxId}:${contactId}`,
 };

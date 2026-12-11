@@ -5,6 +5,9 @@
          which is why this app is sideloaded instead of published. -->
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <!-- Sending texts Claude drafted, after a tap (or in auto-send mode). -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
@@ -35,5 +38,19 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+
+        <!-- Our own notification buttons (Send / Don't send) and Android's "text sent" callback.
+             Not exported: only PendingIntents this app created can reach them. -->
+        <receiver android:name=".ActionReceiver" android:exported="false" />
+        <receiver android:name=".SentReceiver" android:exported="false" />
+
+        <!-- Firebase push: "Claude asked to send something, check the outbox". -->
+        <service
+            android:name=".PushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

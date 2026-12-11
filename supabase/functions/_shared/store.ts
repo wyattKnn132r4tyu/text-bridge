@@ -23,6 +23,8 @@ export interface MessageRow {
   body_enc: string;
   key_version: number;
   sent_at: string;
+  /** Set on texts Claude sent, so they never count as the owner's own writing. */
+  sent_by_claude?: boolean;
 }
 
 /** What the ingest function (service role) needs. */
@@ -48,6 +50,64 @@ export interface ReadStore {
     limit: number;
   }): Promise<(MessageRow & { id: number })[]>;
   lastHeartbeat(): Promise<{ last_seen: string; app_version: string | null; pending: number | null } | null>;
+}
+
+export type OutboxStatus = "pending" | "approved" | "sending" | "sent" | "failed" | "rejected" | "expired";
+
+export interface OutboxRow {
+  id: string;
+  contact_id: string;
+  body_enc: string;
+  key_version: number;
+  status: OutboxStatus;
+  auto: boolean;
+  reason: string;
+  requested_by: string | null;
+  error: string | null;
+  created_at: string;
+  decided_at: string | null;
+  sent_at: string | null;
+}
+
+export interface SendSettings {
+  auto_send_until: string | null;
+  fcm_token: string | null;
+}
+
+/** Pending sends nobody tapped within this long expire. */
+export const PENDING_TTL_MS = 24 * 3600_000;
+
+/**
+ * Sending. Service role, so every method is scoped to the one owner explicitly.
+ * Used by both the MCP function (Claude asks to send) and ingest (the phone approves, sends, reports).
+ */
+export interface SendStore {
+  /** Claude opened this conversation. Auto-send only replies inside it. */
+  noteRead(contactId: string): Promise<void>;
+  /** Runs the guardrails in tb_queue_send() and records the request. */
+  queueSend(req: {
+    id: string;
+    contactId: string;
+    bodyEnc: string;
+    keyVersion: number;
+    requestedBy: string | null;
+    flagged: boolean;
+  }): Promise<{ status: OutboxStatus; auto: boolean; reason: string }>;
+  /** Marks pending sends older than PENDING_TTL_MS as expired. */
+  expireStale(): Promise<void>;
+  listOutbox(opts: { open?: boolean; ids?: string[]; limit: number }): Promise<OutboxRow[]>;
+  contactsByIds(ids: string[]): Promise<ContactRow[]>;
+  getSettings(): Promise<SendSettings>;
+  setSettings(patch: Partial<SendSettings>): Promise<SendSettings>;
+  /** pending -> approved / rejected. False if it wasn't pending any more. */
+  decide(id: string, approve: boolean): Promise<boolean>;
+  /** approved -> sending. Only one caller ever wins, so a text can't go out twice. */
+  claim(id: string): Promise<OutboxRow | null>;
+  /** sending -> sent / failed. */
+  report(id: string, status: "sent" | "failed", error: string | null): Promise<boolean>;
+  /** Auto-send off, everything not yet handed to Android rejected. Returns how many were stopped. */
+  kill(): Promise<number>;
+  setContactAuto(phoneHashes: string[], auto: boolean): Promise<number>;
 }
 
 function check<T>(res: { data: T; error: { message: string } | null }): T {
@@ -129,7 +189,7 @@ export function supabaseReadStore(client: SupabaseClient): ReadStore {
         const to = Math.min(limit, from + PAGE) - 1;
         let q = client
           .from("messages")
-          .select("id, contact_id, device_msg_id, direction, body_enc, key_version, sent_at")
+          .select("id, contact_id, device_msg_id, direction, body_enc, key_version, sent_at, sent_by_claude")
           .order("sent_at", { ascending: false })
           .order("id", { ascending: false })
           .range(from, to);
@@ -148,6 +208,102 @@ export function supabaseReadStore(client: SupabaseClient): ReadStore {
         await client.from("heartbeats").select("last_seen, app_version, pending").limit(1),
       ) as { last_seen: string; app_version: string | null; pending: number | null }[];
       return rows[0] ?? null;
+    },
+  };
+}
+
+const OUTBOX_COLS =
+  "id, contact_id, body_enc, key_version, status, auto, reason, requested_by, error, created_at, decided_at, sent_at";
+
+export function supabaseSendStore(admin: SupabaseClient, ownerId: string): SendStore {
+  const now = () => new Date().toISOString();
+  return {
+    async noteRead(contactId) {
+      check(await admin.from("read_context").upsert({ owner_id: ownerId, contact_id: contactId, read_at: now() }));
+    },
+    async queueSend(r) {
+      const rows = check(
+        await admin.rpc("tb_queue_send", {
+          p_id: r.id,
+          p_owner: ownerId,
+          p_contact: r.contactId,
+          p_body_enc: r.bodyEnc,
+          p_key_version: r.keyVersion,
+          p_requested_by: r.requestedBy,
+          p_flagged: r.flagged,
+        }),
+      ) as { status: OutboxStatus; auto: boolean; reason: string }[];
+      return rows[0];
+    },
+    async expireStale() {
+      check(
+        await admin.from("outbox").update({ status: "expired", decided_at: now() })
+          .eq("owner_id", ownerId).eq("status", "pending")
+          .lt("created_at", new Date(Date.now() - PENDING_TTL_MS).toISOString()),
+      );
+    },
+    async listOutbox({ open, ids, limit }) {
+      let q = admin.from("outbox").select(OUTBOX_COLS).eq("owner_id", ownerId)
+        .order("created_at", { ascending: false }).limit(limit);
+      if (open) q = q.in("status", ["pending", "approved"]);
+      if (ids) q = q.in("id", ids);
+      return check(await q) as OutboxRow[];
+    },
+    async contactsByIds(ids) {
+      if (ids.length === 0) return [];
+      return check(
+        await admin.from("contacts").select("id, phone_hash, hash_version, phone_enc, name_enc, key_version")
+          .eq("owner_id", ownerId).in("id", ids),
+      ) as ContactRow[];
+    },
+    async getSettings() {
+      const rows = check(
+        await admin.from("send_settings").select("auto_send_until, fcm_token").eq("owner_id", ownerId).limit(1),
+      ) as SendSettings[];
+      return rows[0] ?? { auto_send_until: null, fcm_token: null };
+    },
+    async setSettings(patch) {
+      const data = check(
+        await admin.from("send_settings").upsert({ owner_id: ownerId, ...patch, updated_at: now() })
+          .select("auto_send_until, fcm_token").single(),
+      ) as SendSettings;
+      return data;
+    },
+    async decide(id, approve) {
+      const data = check(
+        await admin.from("outbox")
+          .update({ status: approve ? "approved" : "rejected", decided_at: now(), ...(approve ? {} : { reason: "you said no" }) })
+          .eq("owner_id", ownerId).eq("id", id).eq("status", "pending")
+          .gte("created_at", new Date(Date.now() - PENDING_TTL_MS).toISOString())
+          .select("id"),
+      ) as { id: string }[];
+      return data.length === 1;
+    },
+    async claim(id) {
+      // Conditional update: whoever flips approved -> sending first gets the row; everyone else gets nothing.
+      const data = check(
+        await admin.from("outbox").update({ status: "sending" })
+          .eq("owner_id", ownerId).eq("id", id).eq("status", "approved").select(OUTBOX_COLS),
+      ) as OutboxRow[];
+      return data[0] ?? null;
+    },
+    async report(id, status, error) {
+      const data = check(
+        await admin.from("outbox")
+          .update({ status, error: error?.slice(0, 300) ?? null, sent_at: status === "sent" ? now() : null })
+          .eq("owner_id", ownerId).eq("id", id).eq("status", "sending").select("id"),
+      ) as { id: string }[];
+      return data.length === 1;
+    },
+    async kill() {
+      return check(await admin.rpc("tb_kill_switch", { p_owner: ownerId })) as number;
+    },
+    async setContactAuto(hashes, auto) {
+      if (hashes.length === 0) return 0;
+      const data = check(
+        await admin.from("contacts").update({ auto_send: auto }).eq("owner_id", ownerId).in("phone_hash", hashes).select("id"),
+      ) as { id: string }[];
+      return data.length;
     },
   };
 }

@@ -2,6 +2,7 @@ package com.textbridge.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -66,4 +67,51 @@ class Prefs(context: Context) {
     var lastStatus: String
         get() = p.getString("last_status", "Not synced yet") ?: ""
         set(v) = p.edit().putString("last_status", v).apply()
+
+    // ---- sending (v2) ----
+
+    /** Latest Firebase push token, and whether the server has it. */
+    var fcmToken: String
+        get() = p.getString("fcm_token", "") ?: ""
+        set(v) = p.edit().putString("fcm_token", v).putBoolean("fcm_token_sent", false).apply()
+
+    var fcmTokenSent: Boolean
+        get() = p.getBoolean("fcm_token_sent", false)
+        set(v) = p.edit().putBoolean("fcm_token_sent", v).apply()
+
+    /** Server's answer last time we asked: when auto-send turns itself off (0 = off). */
+    var autoSendUntil: Long
+        get() = p.getLong("auto_send_until", 0L)
+        set(v) = p.edit().putLong("auto_send_until", v).apply()
+
+    /** People Claude may text without asking (normalized numbers). Mirrors the server's list. */
+    var autoContacts: Set<String>
+        get() = p.getStringSet("auto_contacts", emptySet())!!.toSet()
+        set(v) = p.edit().putStringSet("auto_contacts", v).apply()
+
+    /** Outbox ids we already showed a "Claude wants to text..." notification for. */
+    var notified: Set<String>
+        get() = p.getStringSet("notified", emptySet())!!.toSet()
+        set(v) = p.edit().putStringSet("notified", v.toList().takeLast(200).toSet()).apply()
+
+    /** Texts this app sent for Claude in the last day, so sync can tag them (and style ignores them). */
+    @Synchronized
+    fun rememberClaudeSent(numberKey: String, body: String, at: Long = System.currentTimeMillis()) {
+        val arr = JSONArray(p.getString("claude_sent", "[]") ?: "[]")
+        val keep = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (at - o.getLong("at") < ClaudeSent.WINDOW_MS) keep.put(o)
+        }
+        keep.put(JSONObject().put("key", numberKey).put("body", body).put("at", at))
+        p.edit().putString("claude_sent", keep.toString()).apply()
+    }
+
+    fun claudeSent(): List<ClaudeSent.Entry> {
+        val arr = JSONArray(p.getString("claude_sent", "[]") ?: "[]")
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            ClaudeSent.Entry(o.getString("key"), o.getString("body"), o.getLong("at"))
+        }
+    }
 }

@@ -38,8 +38,9 @@ jobs:
           P="psql -h localhost -U postgres -v ON_ERROR_STOP=1 -q"
           $P -c "create database tb"
           $P -d tb -f tests/db/stub_supabase.sql
-          $P -d tb -f migrations/20261211000000_init.sql
+          for m in migrations/*.sql; do $P -d tb -f "$m"; done
           $P -d tb -f tests/db/test_schema.sql
+          $P -d tb -f tests/db/test_sending.sql
 
   android:
     runs-on: ubuntu-latest
@@ -60,6 +61,12 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         if: env.KEYSTORE_B64 != ''
         run: mkdir -p ~/.android && echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+      - name: Add Firebase config for push, if one is set up
+        # Without it the app still works; it just checks for Claude's texts on each sync instead of instantly.
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        if: env.GOOGLE_SERVICES_JSON_B64 != ''
+        run: echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
       - name: Unit tests and build APK
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4

@@ -102,15 +102,24 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // New person on the list -> rescan from the start to pick up their history.
             if (added) prefs.resetWatermark()
 
+            // Push token from Firebase that the server doesn't have yet.
+            if (prefs.fcmToken.isNotEmpty() && !prefs.fcmTokenSent) {
+                api.registerPush(prefs.fcmToken)
+                prefs.fcmTokenSent = true
+            }
+
             val iso = countryIso(context)
             val allowed = prefs.allowed.keys
+            val claudeSent = prefs.claudeSent()
             val scanner = SmsScanner(context.contentResolver)
             var stored = 0
             var rounds = 0
             while (rounds++ < 50) {
                 val batch = scanner.next(prefs.watermark)
                 if (batch.rows.isEmpty()) break
-                val out = Selection.pick(batch.rows, allowed) { Numbers.normalize(it, iso) }
+                val out = Selection.pick(batch.rows, allowed, { Numbers.normalize(it, iso) }) { key, body, date ->
+                    ClaudeSent.matches(claudeSent, key, body, date)
+                }
                 if (out.isNotEmpty()) {
                     val res = api.upload(out, scanner.countAfter(prefs.watermark))
                     stored += res.optInt("stored", 0)
@@ -118,6 +127,14 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 // Only after the server said OK (an exception skips this).
                 prefs.advanceWatermark(batch.safeWatermark)
                 if (!batch.hasMore) break
+            }
+
+            // Fallback for when push isn't set up or didn't arrive: look for texts to approve or send.
+            // Never let a sending hiccup stop texts from syncing.
+            try {
+                Outbox.check(context, prefs, api)
+            } catch (e: IOException) {
+                android.util.Log.w("TextBridge", "outbox check failed", e)
             }
 
             if (System.currentTimeMillis() - prefs.lastPingAt > PING_EVERY_MS) {
@@ -131,10 +148,19 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
 /** Pure filtering step, split out so it can be unit-tested without a phone. */
 object Selection {
-    fun pick(rows: List<SmsScanner.Row>, allowed: Set<String>, normalize: (String) -> String): List<Api.SmsOut> =
+    fun pick(
+        rows: List<SmsScanner.Row>,
+        allowed: Set<String>,
+        normalize: (String) -> String,
+        sentByClaude: (key: String, body: String, date: Long) -> Boolean = { _, _, _ -> false },
+    ): List<Api.SmsOut> =
         rows.mapNotNull { r ->
             val dir = SmsScanner.direction(r.type) ?: return@mapNotNull null
-            if (normalize(r.address) !in allowed) return@mapNotNull null
-            Api.SmsOut(id = "sms:${r.id}", address = r.address, body = r.body, timestamp = r.date, direction = dir)
+            val key = normalize(r.address)
+            if (key !in allowed) return@mapNotNull null
+            Api.SmsOut(
+                id = "sms:${r.id}", address = r.address, body = r.body, timestamp = r.date, direction = dir,
+                byClaude = dir == "out" && sentByClaude(key, r.body, r.date),
+            )
         }
 }

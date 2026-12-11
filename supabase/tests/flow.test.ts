@@ -20,6 +20,7 @@ async function setup() {
   const keyring = await loadKeyring(testEnv());
   const ingest = createIngestHandler({
     store: db.writeStore(),
+    sends: db.sendStore(OWNER),
     keyring,
     ownerId: OWNER,
     deviceTokenSha256: TOKEN_SHA,
