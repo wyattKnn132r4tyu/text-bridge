@@ -133,7 +133,11 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // Never let a sending hiccup stop texts from syncing.
             try {
                 Outbox.check(context, prefs, api)
-            } catch (e: IOException) {
+            } catch (e: Api.AuthError) {
+                throw e
+            } catch (e: Exception) {
+                // IOException, but also a JSONException or SecurityException: a sending bug must
+                // never stop texts from syncing.
                 android.util.Log.w("TextBridge", "outbox check failed", e)
             }
 

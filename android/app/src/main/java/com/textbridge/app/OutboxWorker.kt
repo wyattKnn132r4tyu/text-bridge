@@ -35,6 +35,10 @@ class OutboxWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             Result.failure()
         } catch (e: IOException) {
             if (runAttemptCount < 8) Result.retry() else Result.failure()
+        } catch (e: Exception) {
+            // Garbled reply etc. Log it and don't retry: a retry would hit the same thing.
+            android.util.Log.w("TextBridge", "outbox work failed", e)
+            Result.failure()
         }
     }
 
