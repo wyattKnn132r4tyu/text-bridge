@@ -50,7 +50,7 @@ class MainActivity : Activity() {
         root.addView(status)
 
         header("Server")
-        val url = field("https://<project>.supabase.co/functions/v1/ingest", prefs.serverUrl, InputType.TYPE_TEXT_VARIATION_URI)
+        val url = field("https://<project>.supabase.co/functions/v1/ingest", prefs.serverUrl, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         val token = field("Device token", prefs.deviceToken, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         button("Save") {
             prefs.serverUrl = url.text.toString()

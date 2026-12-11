@@ -208,7 +208,11 @@ export function buildServer(
         });
       }
       const byContact = new Map<string, Msg[]>();
-      for (const m of meta) byContact.set(m.contact_id, [...(byContact.get(m.contact_id) ?? []), m]);
+      for (const m of meta) {
+        const list = byContact.get(m.contact_id);
+        if (list) list.push(m);
+        else byContact.set(m.contact_id, [m]);
+      }
       const people = all
         .map((p) => {
           const s = contactStats(byContact.get(p.contact_id) ?? [], timeZone);
