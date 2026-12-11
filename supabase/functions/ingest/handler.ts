@@ -6,12 +6,23 @@
 //   POST   /ingest/contacts   { phone, name? }          turn sync on for a person
 //   DELETE /ingest/contacts   { phone }                 turn sync off + hard-delete their texts
 //   POST   /ingest/ping       { app_version?, pending? } daily keep-alive
-import { aad, allHashes, encrypt, hashWith, type Keyring, tokenMatches } from "../_shared/crypto.ts";
+//
+// Sending (v2):
+//   GET    /ingest/outbox             what's waiting (for a tap, or to be sent) + recent log + auto-send state
+//   POST   /ingest/outbox/decide      { id, approve }    a tap on Send / Don't send
+//   POST   /ingest/outbox/claim       { id }             "I'm about to send this": returns number + text once, ever
+//   POST   /ingest/outbox/report      { id, status: "sent"|"failed", error? }
+//   POST   /ingest/settings           { auto_send_minutes?: 0|15|60|480, fcm_token? }
+//   POST   /ingest/kill               auto-send off + reject everything not yet sent
+//   POST   /ingest/contacts/auto      { phone, auto }    may Claude text this person without asking
+import { aad, allHashes, decrypt, encrypt, hashWith, type Keyring, tokenMatches } from "../_shared/crypto.ts";
 import { normalizeAddress } from "../_shared/phone.ts";
-import type { MessageRow, WriteStore } from "../_shared/store.ts";
+import { AUTO_SEND_MINUTES } from "../_shared/sending.ts";
+import type { MessageRow, OutboxRow, SendStore, WriteStore } from "../_shared/store.ts";
 
 export interface IngestDeps {
   store: WriteStore;
+  sends: SendStore;
   keyring: Keyring;
   ownerId: string;
   /** sha256 hex of the device token, so the raw token never sits in server config. */
@@ -61,7 +72,7 @@ function optMeta(body: Record<string, unknown>) {
 }
 
 export function createIngestHandler(deps: IngestDeps) {
-  const { store, keyring, ownerId, defaultRegion } = deps;
+  const { store, sends, keyring, ownerId, defaultRegion } = deps;
 
   function normalizeOrThrow(raw: string): string {
     const n = normalizeAddress(raw, defaultRegion);
@@ -102,7 +113,7 @@ export function createIngestHandler(deps: IngestDeps) {
     if (!Array.isArray(list)) throw new HttpError(400, "messages must be an array");
     if (list.length > MAX_MESSAGES) throw new HttpError(413, `at most ${MAX_MESSAGES} messages per request`);
 
-    type Parsed = { id: string; addr: string; body: string; sentAt: string; direction: "in" | "out" };
+    type Parsed = { id: string; addr: string; body: string; sentAt: string; direction: "in" | "out"; byClaude: boolean };
     const parsed: Parsed[] = [];
     let rejected = 0;
     for (const m of list) {
@@ -120,7 +131,14 @@ export function createIngestHandler(deps: IngestDeps) {
         rejected++;
         continue;
       }
-      parsed.push({ id, addr, body: text, sentAt: ts.toISOString(), direction });
+      parsed.push({
+        id,
+        addr,
+        body: text,
+        sentAt: ts.toISOString(),
+        direction,
+        byClaude: direction === "out" && r.by_claude === true,
+      });
     }
 
     // One lookup for every distinct address, under every pepper version we hold.
@@ -148,12 +166,108 @@ export function createIngestHandler(deps: IngestDeps) {
         body_enc: e.data,
         key_version: e.version,
         sent_at: p.sentAt,
+        sent_by_claude: p.byClaude,
       });
     }
 
     const stored = await store.insertMessages(ownerId, rows);
     await store.heartbeat(ownerId, optMeta(body));
     return json(200, { ok: true, stored, duplicates: rows.length - stored, ignored, rejected });
+  }
+
+  // ---------- sending ----------
+
+  function uuid(v: unknown): string {
+    if (typeof v !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) {
+      throw new HttpError(400, "id must be a uuid");
+    }
+    return v.toLowerCase();
+  }
+
+  async function describe(rows: OutboxRow[], withText: boolean) {
+    const contacts = new Map((await sends.contactsByIds([...new Set(rows.map((r) => r.contact_id))])).map((c) => [c.id, c]));
+    return Promise.all(rows.map(async (r) => {
+      const c = contacts.get(r.contact_id);
+      return {
+        id: r.id,
+        name: c?.name_enc ? await decrypt(keyring, c.name_enc, c.key_version, aad.contactName(c.phone_hash)) : null,
+        phone: c ? await decrypt(keyring, c.phone_enc, c.key_version, aad.contactPhone(c.phone_hash)) : null,
+        text: withText ? await decrypt(keyring, r.body_enc, r.key_version, aad.outboxBody(r.id, r.contact_id)) : undefined,
+        status: r.status,
+        auto: r.auto,
+        reason: r.reason,
+        error: r.error,
+        created_at: r.created_at,
+        sent_at: r.sent_at,
+      };
+    }));
+  }
+
+  async function settingsView() {
+    const s = await sends.getSettings();
+    const on = !!s.auto_send_until && new Date(s.auto_send_until).getTime() > Date.now();
+    return { auto_send_on: on, auto_send_until: on ? s.auto_send_until : null, push_registered: !!s.fcm_token };
+  }
+
+  async function outbox() {
+    await sends.expireStale();
+    const [open, log] = await Promise.all([sends.listOutbox({ open: true, limit: 50 }), sends.listOutbox({ limit: 30 })]);
+    return json(200, {
+      ok: true,
+      open: await describe(open, true),
+      log: await describe(log, true),
+      settings: await settingsView(),
+    });
+  }
+
+  async function decide(body: Record<string, unknown>) {
+    const id = uuid(body.id);
+    if (typeof body.approve !== "boolean") throw new HttpError(400, "approve must be true or false");
+    const ok = await sends.decide(id, body.approve);
+    return json(ok ? 200 : 409, ok ? { ok } : { ok, error: "that text isn't waiting for a decision any more" });
+  }
+
+  async function claim(body: Record<string, unknown>) {
+    const id = uuid(body.id);
+    await sends.expireStale(); // an approved send the phone sat on too long must not go out now
+    const row = await sends.claim(id);
+    if (!row) return json(409, { ok: false, error: "not ready to send (already sent, stopped, or still needs a tap)" });
+    const [d] = await describe([row], true);
+    return json(200, { ok: true, id: d.id, phone: d.phone, text: d.text, auto: d.auto, name: d.name });
+  }
+
+  async function report(body: Record<string, unknown>) {
+    const id = uuid(body.id);
+    if (body.status !== "sent" && body.status !== "failed") throw new HttpError(400, "status must be sent or failed");
+    const error = typeof body.error === "string" ? body.error.slice(0, 300) : null;
+    const ok = await sends.report(id, body.status, error);
+    return json(ok ? 200 : 409, { ok });
+  }
+
+  async function settings(body: Record<string, unknown>) {
+    const patch: { auto_send_until?: string | null; fcm_token?: string | null } = {};
+    if ("auto_send_minutes" in body) {
+      const m = body.auto_send_minutes;
+      if (m === 0) {
+        patch.auto_send_until = null;
+      } else if (typeof m === "number" && (AUTO_SEND_MINUTES as readonly number[]).includes(m)) {
+        patch.auto_send_until = new Date(Date.now() + m * 60_000).toISOString();
+      } else {
+        throw new HttpError(400, `auto_send_minutes must be 0 or one of ${AUTO_SEND_MINUTES.join(", ")}`);
+      }
+    }
+    if ("fcm_token" in body) patch.fcm_token = body.fcm_token == null ? null : str(body.fcm_token, "fcm_token", 4096);
+    if (Object.keys(patch).length) await sends.setSettings(patch);
+    return json(200, { ok: true, settings: await settingsView() });
+  }
+
+  async function contactAuto(body: Record<string, unknown>) {
+    const phone = normalizeOrThrow(str(body.phone, "phone", 64));
+    if (typeof body.auto !== "boolean") throw new HttpError(400, "auto must be true or false");
+    const hashes = (await allHashes(keyring, phone)).map((h) => h.hash);
+    const updated = await sends.setContactAuto(hashes, body.auto);
+    if (updated === 0) throw new HttpError(404, "that person isn't on the sync list yet");
+    return json(200, { ok: true });
   }
 
   return async function handle(req: Request): Promise<Response> {
@@ -164,8 +278,12 @@ export function createIngestHandler(deps: IngestDeps) {
         return json(401, { error: "unauthorized" });
       }
 
-      const route = new URL(req.url).pathname.replace(/\/+$/, "").split("/").pop();
-      if (route === "ping" && req.method === "POST") {
+      // Everything after ".../ingest/", e.g. "outbox/claim".
+      const parts = new URL(req.url).pathname.replace(/\/+$/, "").split("/");
+      const at = parts.lastIndexOf("ingest");
+      const route = (at >= 0 ? parts.slice(at + 1) : parts.slice(-1)).join("/");
+      const post = req.method === "POST";
+      if (route === "ping" && post) {
         const body = await readJson(req).catch(() => ({}));
         await store.heartbeat(ownerId, optMeta(body));
         return json(200, { ok: true, server_time: new Date().toISOString() });
@@ -173,6 +291,13 @@ export function createIngestHandler(deps: IngestDeps) {
       if (route === "messages" && req.method === "POST") return await ingestMessages(await readJson(req));
       if (route === "contacts" && req.method === "POST") return await addContact(await readJson(req));
       if (route === "contacts" && req.method === "DELETE") return await removeContact(await readJson(req));
+      if (route === "contacts/auto" && post) return await contactAuto(await readJson(req));
+      if (route === "outbox" && req.method === "GET") return await outbox();
+      if (route === "outbox/decide" && post) return await decide(await readJson(req));
+      if (route === "outbox/claim" && post) return await claim(await readJson(req));
+      if (route === "outbox/report" && post) return await report(await readJson(req));
+      if (route === "settings" && post) return await settings(await readJson(req));
+      if (route === "kill" && post) return json(200, { ok: true, stopped: await sends.kill(), settings: await settingsView() });
       return json(404, { error: "not found" });
     } catch (e) {
       if (e instanceof HttpError) return json(e.status, { error: e.message });

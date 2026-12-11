@@ -1,4 +1,6 @@
-# v2 sending: plan (not built)
+# v2 sending: plan
+
+Built. See SENDING-SETUP.md for turning it on and README.md for how it works. Kept for the reasoning.
 
 Default: every text Claude wants to send waits for a tap on the phone.
 
@@ -6,7 +8,7 @@ Default: every text Claude wants to send waits for a tap on the phone.
 Switched on **from the phone only**. While on, Claude's sends go out without a tap.
 
 Server state (new migration in v2, not v1):
-- `devices.auto_send_until timestamptz null`: on when in the future. The phone sets it; there's no "forever".
+- `send_settings.auto_send_until timestamptz null`: on when in the future. The phone sets it; there's no "forever".
 - `outbox` table: every send request with status (pending / approved / auto_sent / rejected / failed), who asked
   (OAuth client_id), recipient contact_id, encrypted body, timestamps. This is the send log.
 
