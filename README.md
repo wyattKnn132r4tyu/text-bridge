@@ -31,7 +31,8 @@ Claude ◀──MCP over OAuth── mcp Edge Function ◀──user token, RLS�
 
 ## Tools Claude gets
 
-`list_contacts`, `get_conversation`, `recent_messages`, `search_messages`, `bridge_status`.
+`list_contacts`, `get_conversation`, `recent_messages`, `search_messages`, `conversation_stats`,
+`get_my_writing_style`, `bridge_status`.
 
 ## Tests
 
