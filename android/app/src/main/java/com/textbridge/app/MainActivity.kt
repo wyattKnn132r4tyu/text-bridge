@@ -63,7 +63,7 @@ class MainActivity : Activity() {
         root.addView(status)
 
         header("Server")
-        val url = field("https://<project>.supabase.co/functions/v1/ingest", prefs.serverUrl, InputType.TYPE_TEXT_VARIATION_URI)
+        val url = field("https://<project>.supabase.co/functions/v1/ingest", prefs.serverUrl, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         val token = field("Device token", prefs.deviceToken, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         button("Save") {
             prefs.serverUrl = url.text.toString()
@@ -126,6 +126,7 @@ class MainActivity : Activity() {
             val key = Numbers.normalize(raw, SyncWorker.countryIso(this))
             prefs.allowed = prefs.allowed + (key to name.text.toString().trim())
             prefs.pendingAdds = prefs.pendingAdds + key
+            prefs.lastProblem = ""
             number.setText("")
             name.setText("")
             SyncWorker.syncSoon(this, 0)
@@ -260,7 +261,8 @@ class MainActivity : Activity() {
         val queued = prefs.pendingAdds.size + prefs.pendingRemovals.size
         val canSend = if (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) "" else "⚠ Can't send texts yet (tap Allow sending)\n"
         val push = if (TextBridgeApp.pushAvailable(application)) "" else "ℹ No push set up: Claude's texts show up here when the app syncs (every 30 min) or is opened\n"
-        status.text = perm + setup + canSend + push + prefs.lastStatus + if (queued > 0) "\n$queued list change(s) waiting to reach the server" else ""
+        val problem = prefs.lastProblem.let { if (it.isBlank()) "" else "⚠ $it\n" }
+        status.text = perm + setup + problem + canSend + push + prefs.lastStatus + if (queued > 0) "\n$queued list change(s) waiting to reach the server" else ""
 
         list.removeAllViews()
         val allowed = prefs.allowed

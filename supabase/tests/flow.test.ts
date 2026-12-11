@@ -250,3 +250,13 @@ Deno.test("mcp: stats and writing style use only the right messages", async () =
   // Thin history with Sam -> overall profile included too.
   assertEquals(style.overall_profile.texts_analyzed, 3);
 });
+
+Deno.test("mcp: one unreadable text doesn't break the whole conversation", async () => {
+  const { db, keyring, call } = await setup();
+  await call("POST", "contacts", { phone: "+15551234567", name: "Mom" });
+  await call("POST", "messages", { messages: [msg(1, "+15551234567", "hi"), msg(2, "+15551234567", "you there?")] });
+  db.messages[0].body_enc = db.messages[1].body_enc; // wrong row's ciphertext: AAD check fails
+  const server = () => buildServer({ store: db.readStore(OWNER), keyring });
+  const convo = JSON.parse((await mcpCall(server, "get_conversation", { contact: "mom" })).content[0].text);
+  assertEquals(convo.messages.map((m: { text: string }) => m.text), ["[this text couldn't be decrypted]", "you there?"]);
+});

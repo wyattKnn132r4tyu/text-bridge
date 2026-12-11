@@ -52,6 +52,11 @@ class SmsScanner(private val resolver: ContentResolver) {
         return Batch(rows, safe, hasMore && !blocked)
     }
 
+    /** Highest row id in the SMS database, 0 if empty. */
+    fun maxId(): Long =
+        resolver.query(Uri.parse("content://sms"), arrayOf("_id"), null, null, "_id DESC")
+            ?.use { if (it.moveToFirst()) it.getLong(0) else 0L } ?: 0L
+
     fun countAfter(after: Long): Int =
         resolver.query(Uri.parse("content://sms"), arrayOf("_id"), "_id > ?", arrayOf(after.toString()), null)
             ?.use { it.count } ?: 0

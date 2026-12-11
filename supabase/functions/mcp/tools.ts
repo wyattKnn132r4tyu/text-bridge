@@ -86,9 +86,22 @@ export function buildServer(
         contact: c?.name ?? c?.phone ?? m.contact_id,
         direction: m.direction === "in" ? "received" : "sent",
         sent_at: m.sent_at,
-        text: await decrypt(keyring, m.body_enc, m.key_version, aad.messageBody(m.contact_id, m.device_msg_id)),
+        text: await safeDecrypt(m),
       };
     }));
+  }
+
+  /**
+   * One unreadable row (a key version whose secret was removed, a damaged ciphertext)
+   * shouldn't make the whole conversation or search fail. Say so in place and move on.
+   */
+  async function safeDecrypt(m: MessageRow): Promise<string> {
+    try {
+      return await decrypt(keyring, m.body_enc, m.key_version, aad.messageBody(m.contact_id, m.device_msg_id));
+    } catch (e) {
+      console.error(`could not decrypt message ${m.device_msg_id} (key v${m.key_version})`, e);
+      return "[this text couldn't be decrypted]";
+    }
   }
 
   const server = new McpServer({ name: "text-bridge", version: "1.0.0" });
@@ -234,7 +247,11 @@ export function buildServer(
         });
       }
       const byContact = new Map<string, Msg[]>();
-      for (const m of meta) byContact.set(m.contact_id, [...(byContact.get(m.contact_id) ?? []), m]);
+      for (const m of meta) {
+        const list = byContact.get(m.contact_id);
+        if (list) list.push(m);
+        else byContact.set(m.contact_id, [m]);
+      }
       const people = all
         .map((p) => {
           const s = contactStats(byContact.get(p.contact_id) ?? [], timeZone);

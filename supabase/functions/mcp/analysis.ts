@@ -27,13 +27,17 @@ function humanDuration(ms: number | null): string | null {
   return `${Math.round((min / 60) * 10) / 10} h`;
 }
 
+// Building an Intl.DateTimeFormat is slow (~40µs); 20k messages x 2 passes was
+// eating most of the Edge Function's 2 s CPU budget. One formatter per zone.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
 function localParts(iso: string, timeZone: string) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hour: "numeric",
-    hourCycle: "h23",
-    weekday: "short",
-  }).formatToParts(new Date(iso));
+  let fmt = formatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hourCycle: "h23", weekday: "short" });
+    formatters.set(timeZone, fmt);
+  }
+  const parts = fmt.formatToParts(new Date(iso));
   return {
     hour: Number(parts.find((p) => p.type === "hour")!.value),
     weekday: parts.find((p) => p.type === "weekday")!.value,
