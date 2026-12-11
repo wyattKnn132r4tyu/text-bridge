@@ -106,11 +106,44 @@ export function supabaseCallWriteStore(admin: SupabaseClient): CallWriteStore {
       ) as { id: string; recording_path: string | null }[];
       if (doomed.length === 0) return 0;
       const paths = doomed.map((d) => d.recording_path).filter((p): p is string => !!p);
-      if (paths.length) await admin.storage.from(RECORDING_BUCKET).remove(paths);
+      if (paths.length) {
+        const { error } = await admin.storage.from(RECORDING_BUCKET).remove(paths);
+        // Keep the rows (and try again next save) rather than orphan the recordings.
+        if (error) {
+          console.error("retention: could not delete recordings", error.message);
+          return 0;
+        }
+      }
       check(await admin.from("calls").delete().in("id", doomed.map((d) => d.id)).select("id"));
       return doomed.length;
     },
   };
+}
+
+/**
+ * Deletes every call tied to these contacts (by contact id, or by caller hash for calls
+ * from before they were on the list), recordings first. Throws if Storage refuses, so the
+ * phone retries the removal instead of leaving recordings behind.
+ */
+export async function purgeCalls(admin: SupabaseClient, ownerId: string, contactIds: string[], hashes: string[]): Promise<void> {
+  const rows: { id: string; recording_path: string | null }[] = [];
+  if (contactIds.length) {
+    rows.push(...check(
+      await admin.from("calls").select("id, recording_path").eq("owner_id", ownerId).in("contact_id", contactIds),
+    ) as { id: string; recording_path: string | null }[]);
+  }
+  if (hashes.length) {
+    rows.push(...check(
+      await admin.from("calls").select("id, recording_path").eq("owner_id", ownerId).in("caller_hash", hashes),
+    ) as { id: string; recording_path: string | null }[]);
+  }
+  if (rows.length === 0) return;
+  const paths = [...new Set(rows.map((r) => r.recording_path).filter((p): p is string => !!p))];
+  for (let i = 0; i < paths.length; i += 500) {
+    const { error } = await admin.storage.from(RECORDING_BUCKET).remove(paths.slice(i, i + 500));
+    if (error) throw new Error(`could not delete call recordings: ${error.message}`);
+  }
+  check(await admin.from("calls").delete().eq("owner_id", ownerId).in("id", [...new Set(rows.map((r) => r.id))]));
 }
 
 export function supabaseCallReadStore(client: SupabaseClient): CallReadStore {

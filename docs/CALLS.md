@@ -4,7 +4,7 @@
 
 ## What's stored
 
-Calls use the same rules as texts. The caller's number, the transcript and the summary are AES-GCM encrypted by the `calls` Edge Function. The recording is encrypted the same way before it goes into the private `call-recordings` Storage bucket. The database sees only times, durations, an urgent flag and a keyed hash of the number. Calls are deleted after `TB_CALL_RETENTION_DAYS` (90 by default; 0 keeps them forever). Turning sync off for a person deletes their calls along with their texts.
+Calls use the same rules as texts. The caller's number, the transcript and the summary are AES-GCM encrypted by the `calls` Edge Function. The recording is encrypted the same way before it goes into the private `call-recordings` Storage bucket. The database sees only times, durations, an urgent flag and a keyed hash of the number. Calls are deleted after `TB_CALL_RETENTION_DAYS` (90 by default; 0 keeps them forever). Turning sync off for a person deletes their calls along with their texts, recordings included, and also any calls from their number from before they were on the list.
 
 ## Endpoints (`functions/calls`)
 

@@ -17,6 +17,13 @@ export interface IngestDeps {
   /** sha256 hex of the device token, so the raw token never sits in server config. */
   deviceTokenSha256: string;
   defaultRegion: string;
+  /**
+   * Turning sync off for someone also wipes their phone calls (call-twin). Calls
+   * rows would cascade with the contact, but encrypted recordings live in Storage,
+   * which no SQL cascade reaches, and calls from before they were on the list are
+   * only tied to them by number. Runs before the contact row is deleted.
+   */
+  purgeCalls?: (contactIds: string[], phoneHashes: string[]) => Promise<void>;
 }
 
 const MAX_BODY_BYTES = 2_000_000;
@@ -93,6 +100,10 @@ export function createIngestHandler(deps: IngestDeps) {
   async function removeContact(body: Record<string, unknown>) {
     const phone = normalizeOrThrow(str(body.phone, "phone", 64));
     const hashes = (await allHashes(keyring, phone)).map((h) => h.hash);
+    if (deps.purgeCalls) {
+      const ids = (await store.findContactsByHash(ownerId, hashes)).map((c) => c.id);
+      await deps.purgeCalls(ids, hashes);
+    }
     const deleted = await store.deleteContactsByHash(ownerId, hashes);
     return json(200, { ok: true, deleted });
   }

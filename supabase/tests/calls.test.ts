@@ -75,6 +75,14 @@ async function setup(retentionDays = 90) {
   const keyring = await loadKeyring(testEnv());
   const ingest = createIngestHandler({
     store: db.writeStore(),
+    purgeCalls: (ids, hashes) => {
+      const doomed = mem.calls.filter((c) =>
+        c.owner_id === OWNER && ((c.contact_id && ids.includes(c.contact_id)) || (c.caller_hash && hashes.includes(c.caller_hash)))
+      );
+      for (const d of doomed) if (d.recording_path) mem.blobs.delete(d.recording_path);
+      mem.calls = mem.calls.filter((c) => !doomed.includes(c));
+      return Promise.resolve();
+    },
     keyring,
     ownerId: OWNER,
     deviceTokenSha256: await sha(PHONE_TOKEN),
@@ -122,7 +130,7 @@ async function setup(retentionDays = 90) {
       { id: "s3", address: "+15551234567", body: "ok bring the chairs", direction: "in", timestamp: t0 + 120_000 },
     ],
   });
-  return { db, mem, keyring, calls, pc, mcp };
+  return { db, mem, keyring, calls, pc, mcp, phone };
 }
 
 async function mcpCall(server: () => ReturnType<typeof buildServer>, tool: string, args: Record<string, unknown> = {}) {
@@ -285,4 +293,21 @@ Deno.test("calls: retention 0 keeps calls forever", async () => {
   const { mem, pc } = await setup(0);
   await pc("save", saveBody());
   assertEquals(mem.calls[0].delete_after, null);
+});
+
+Deno.test("calls: turning sync off for someone deletes their calls and recordings, earlier ones too", async () => {
+  const { mem, pc, phone } = await setup();
+  const audio = b64encode(new Uint8Array([1, 2, 3, 4]));
+  const base = { handled_by: "ai", started_at: "2026-12-10T19:00:00Z", duration_s: 30, recording_b64: audio, recording_mime: "audio/ogg" };
+  await pc("save", { ...base, call_sid: "CAmom", phone: "+15551234567" });
+  // A call from a number before it was on the list: tied only by number.
+  await pc("save", { ...base, call_sid: "CAnew", phone: "+15559990000" });
+  await phone("POST", "contacts", { phone: "+15559990000", name: "New" });
+  await pc("save", { ...base, call_sid: "CAother", phone: "+15558887777" });
+  assertEquals(mem.blobs.size, 3);
+
+  assertEquals((await phone("DELETE", "contacts", { phone: "(555) 123-4567" })).status, 200);
+  assertEquals((await phone("DELETE", "contacts", { phone: "+15559990000" })).status, 200);
+  assertEquals(mem.calls.map((c) => c.call_sid), ["CAother"]);
+  assertEquals(mem.blobs.size, 1);
 });
