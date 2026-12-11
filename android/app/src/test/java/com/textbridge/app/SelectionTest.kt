@@ -16,8 +16,8 @@ class SelectionTest {
             row(4, "5551234567", 3), // draft
             row(5, "+15551234567", SmsScanner.TYPE_OUTBOX), // still sending
         )
-        val out = Selection.pick(rows, setOf("+15551234567"), Numbers::fallback)
-        assertEquals(listOf("sms:1:1700000000001", "sms:2:1700000000002"), out.map { it.id })
+        val out = Selection.pick(rows, setOf("+15551234567"), Long.MAX_VALUE, Numbers::fallback)
+        assertEquals(listOf("sms:1", "sms:2"), out.map { it.id }) // older than the switch: old ids, so no re-upload
         assertEquals(listOf("in", "out"), out.map { it.direction })
     }
 
@@ -39,7 +39,7 @@ class SelectionTest {
             row(2, "+15551234567", SmsScanner.TYPE_SENT), // "body 2", matches what Claude sent
             row(3, "+15551234567", SmsScanner.TYPE_SENT), // "body 3", typed by the owner
         )
-        val out = Selection.pick(rows, setOf("+15551234567"), Numbers::fallback) { key, body, date ->
+        val out = Selection.pick(rows, setOf("+15551234567"), Long.MAX_VALUE, Numbers::fallback) { key, body, date ->
             ClaudeSent.matches(sent, key, body, date)
         }
         assertEquals(listOf(false, true, false), out.map { it.byClaude })
@@ -57,9 +57,11 @@ class SelectionTest {
     @Test
     fun reusedRowIdIsANewText() {
         // Android reuses SMS row ids after the newest texts are deleted; same id, new text.
+        val switchedAt = 1_700_000_500_000
         val old = SmsScanner.Row(7, "+15551234567", "old", 1_700_000_000_000, SmsScanner.TYPE_INBOX)
         val new = old.copy(body = "new", date = 1_700_000_900_000)
-        assertNotEquals(Selection.deviceId(old), Selection.deviceId(new))
-        assertEquals(Selection.deviceId(old), Selection.deviceId(old.copy()))
+        assertEquals("sms:7", Selection.deviceId(old, switchedAt)) // already on the server under this id
+        assertNotEquals(Selection.deviceId(old, switchedAt), Selection.deviceId(new, switchedAt))
+        assertEquals(Selection.deviceId(new, switchedAt), Selection.deviceId(new.copy(), switchedAt))
     }
 }

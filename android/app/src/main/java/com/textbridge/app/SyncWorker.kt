@@ -147,7 +147,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             while (rounds++ < 50) {
                 val batch = scanner.next(prefs.watermark)
                 if (batch.rows.isEmpty()) break
-                val out = Selection.pick(batch.rows, allowed, { Numbers.normalize(it, iso) }) { key, body, date ->
+                val out = Selection.pick(batch.rows, allowed, Selection.NEW_IDS_FROM, { Numbers.normalize(it, iso) }) { key, body, date ->
                     ClaudeSent.matches(claudeSent, key, body, date)
                 }
                 if (out.isNotEmpty()) {
@@ -184,15 +184,24 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 object Selection {
     /**
      * Server-side dedup key. Android's SMS table reuses row ids (delete the newest texts and
-     * the next one gets the same _id), so the id alone would make a new text look like a
-     * duplicate of an old one and get dropped. Row id + timestamp is stable for the same
-     * text across rescans and different for a reused id.
+     * the next one gets the same _id), so the id alone can make a new text look like a
+     * duplicate of an old one and get dropped. Row id + timestamp fixes that.
+     *
+     * But thousands of texts are already on the server as "sms:<id>", and a rescan (adding a
+     * person, a reinstall) would re-upload every one of them under a new id. So texts dated
+     * before [NEW_IDS_FROM] keep the old id; only newer ones get the new one. A fixed date, not
+     * "when this version was installed", so a reinstall can't move it and duplicate texts.
+     * (Texts after it that an older app version already uploaded would duplicate once on a
+     * rescan, so install this version before then.)
      */
-    fun deviceId(r: SmsScanner.Row) = "sms:${r.id}:${r.date}"
+    const val NEW_IDS_FROM = 1797292800000L // 2026-12-15T00:00:00Z
+    fun deviceId(r: SmsScanner.Row, newIdsFrom: Long): String =
+        if (r.date < newIdsFrom) "sms:${r.id}" else "sms:${r.id}:${r.date}"
 
     fun pick(
         rows: List<SmsScanner.Row>,
         allowed: Set<String>,
+        newIdsFrom: Long,
         normalize: (String) -> String,
         sentByClaude: (key: String, body: String, date: Long) -> Boolean = { _, _, _ -> false },
     ): List<Api.SmsOut> =
@@ -201,7 +210,7 @@ object Selection {
             val key = normalize(r.address)
             if (key !in allowed) return@mapNotNull null
             Api.SmsOut(
-                id = deviceId(r), address = r.address, body = r.body, timestamp = r.date, direction = dir,
+                id = deviceId(r, newIdsFrom), address = r.address, body = r.body, timestamp = r.date, direction = dir,
                 byClaude = dir == "out" && sentByClaude(key, r.body, r.date),
             )
         }
