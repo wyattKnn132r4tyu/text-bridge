@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'self' https://esm.sh; connect-src https://*.supabase.co https://esm.sh; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Text bridge · Allow access</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 26rem; margin: 10vh auto; padding: 0 1.25rem; line-height: 1.45; }
+  h1 { font-size: 1.35rem; margin-bottom: .25rem; }
+  .card { border: 1px solid #8884; border-radius: 12px; padding: 1.25rem; }
+  .muted { opacity: .7; font-size: .9rem; }
+  input { width: 100%; box-sizing: border-box; padding: .6rem; font-size: 1rem; margin: .5rem 0; }
+  button { padding: .6rem 1rem; font-size: 1rem; border-radius: 8px; border: 1px solid #8886; cursor: pointer; }
+  .primary { background: #2563eb; color: white; border-color: #2563eb; }
+  .row { display: flex; gap: .5rem; margin-top: 1rem; }
+  .err { color: #dc2626; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Text bridge</h1>
+  <p id="status" class="muted">Loading…</p>
+
+  <form id="login" hidden>
+    <p>Sign in with the email you set up for Text bridge. We'll email you a link. Open it in this same browser.</p>
+    <input id="email" type="email" autocomplete="email" required placeholder="you@example.com">
+    <button class="primary" type="submit">Email me a sign-in link</button>
+  </form>
+
+  <div id="consent" hidden>
+    <p><strong id="client"></strong> wants to <strong>read</strong> the texts you've chosen to sync.</p>
+    <p class="muted">It can't send, change or delete anything. You can revoke access any time from this page.</p>
+    <p class="muted">Will return to: <span id="redirect"></span></p>
+    <div class="row">
+      <button class="primary" id="approve">Allow</button>
+      <button id="deny">Deny</button>
+    </div>
+  </div>
+</div>
+
+<script src="/config.js"></script>
+<script type="module" src="/oauth/consent/consent.js"></script>
+</body>
+</html>

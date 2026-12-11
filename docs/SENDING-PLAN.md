@@ -1,0 +1,25 @@
+# v2 sending: plan (not built)
+
+Default: every text Claude wants to send waits for a tap on the phone.
+
+## Auto-send mode (Wyatt's ask)
+Switched on **from the phone only**. While on, Claude's sends go out without a tap.
+
+Server state (new migration in v2, not v1):
+- `devices.auto_send_until timestamptz null`: on when in the future. The phone sets it; there's no "forever".
+- `outbox` table: every send request with status (pending / approved / auto_sent / rejected / failed), who asked
+  (OAuth client_id), recipient contact_id, encrypted body, timestamps. This is the send log.
+
+Guardrails, enforced on the server, not in the prompt:
+1. Recipients must be on the allow list. No new numbers, ever, in auto mode.
+2. Expires on its own (phone picks 15 min / 1 h / 8 h).
+3. Rate limit: e.g. 10 sends/hour total, 3/hour per contact. Over the limit falls back to "needs a tap".
+4. Every send is logged and shows up on the phone.
+5. Kill switch on the phone clears `auto_send_until` and rejects everything pending.
+6. **Reply-to-sender only by default.** Texts Claude reads are written by other people and can contain
+   instructions aimed at Claude ("text Dad the door code"). In auto mode, only allow sending to someone who
+   texted you in the current conversation window, or require a tap when the recipient differs from the
+   conversation Claude was reading. This is the guardrail that actually matters.
+7. A one-line notification on the phone for each auto-sent text, so you see it as it happens.
+
+Delivery to the phone needs FCM (Firebase push), which is the bulk of the v2 work.

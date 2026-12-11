@@ -1,0 +1,12 @@
+# Only the bits Text bridge cares about. `supabase link` + `supabase functions deploy`
+# read the per-function settings below.
+project_id = "riejvpqiqnxwbswwyudl"
+
+[functions.ingest]
+# The phone authenticates with its own device token, checked inside the function.
+verify_jwt = false
+
+[functions.mcp]
+# The function checks the OAuth token itself (withSupabase({ auth: 'user' })),
+# and the unauthenticated discovery request has to get through the gateway.
+verify_jwt = false
